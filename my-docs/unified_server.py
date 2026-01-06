@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Markdown文件管理系统
+MarkDown 文档管理平台
 提供完整的文件管理功能，包括：
 - 多用户账号管理（管理员和个人账号）
 - 密码管理（创建、修改、删除账号）
@@ -4340,6 +4340,489 @@ class UnifiedHandler(BaseHTTPRequestHandler):
             return div.innerHTML;
         }}
         
+        // ========== 渲染后处理相关函数（必须在 parseMarkdownWithLineNumbers 之前定义）==========
+        
+        // 查找标题位置
+        function findHeadingPosition(element, markdownLines, level) {{
+            const headingText = element.textContent.trim();
+            const headingPattern = new RegExp(`^#{{${{level}}}}\\s+(.+)$`);
+            
+            for (let i = 0; i < markdownLines.length; i++) {{
+                const line = markdownLines[i].trim();
+                const match = line.match(headingPattern);
+                if (match) {{
+                    const markdownText = match[1].trim();
+                    // 去除 markdown 格式后比较
+                    const normalizedMarkdown = markdownText.replace(/\\*\\*([^*]+)\\*\\*/g, '$1')
+                                                           .replace(/\\*([^*]+)\\*/g, '$1')
+                                                           .replace(/`([^`]+)`/g, '$1')
+                                                           .replace(/\\[([^\\]]+)\\]\\([^)]+\\)/g, '$1');
+                    const normalizedElement = headingText.replace(/\\s+/g, ' ').trim();
+                    
+                    if (normalizedMarkdown === normalizedElement || 
+                        normalizedMarkdown.includes(normalizedElement) ||
+                        normalizedElement.includes(normalizedMarkdown)) {{
+                        return {{ start: i, end: i }};
+                    }}
+                }}
+            }}
+            return null;
+        }}
+        
+        // 查找段落位置
+        function findParagraphPosition(element, markdownLines, paragraphIndex) {{
+            const paragraphText = element.textContent.trim();
+            if (!paragraphText) return null;
+            
+            // 查找非空行，且不是标题、列表、代码块等
+            let foundCount = 0;
+            for (let i = 0; i < markdownLines.length; i++) {{
+                const line = markdownLines[i].trim();
+                
+                // 跳过空行、标题、列表、代码块等
+                if (!line || 
+                    line.startsWith('#') || 
+                    line.startsWith('- ') || 
+                    line.startsWith('* ') || 
+                    line.startsWith('+ ') || 
+                    /^\\d+\\.\\s+/.test(line) ||
+                    line.startsWith('>') ||
+                    line.startsWith('```') ||
+                    line.includes('|')) {{
+                    continue;
+                }}
+                
+                // 检查是否匹配
+                const normalizedLine = line.replace(/\\*\\*([^*]+)\\*\\*/g, '$1')
+                                           .replace(/\\*([^*]+)\\*/g, '$1')
+                                           .replace(/`([^`]+)`/g, '$1')
+                                           .replace(/\\[([^\\]]+)\\]\\([^)]+\\)/g, '$1')
+                                           .trim();
+                const normalizedElement = paragraphText.replace(/\\s+/g, ' ').trim();
+                
+                if (normalizedLine === normalizedElement || 
+                    normalizedLine.includes(normalizedElement.substring(0, 20)) ||
+                    normalizedElement.includes(normalizedLine.substring(0, 20))) {{
+                    if (foundCount === paragraphIndex) {{
+                        return {{ start: i, end: i }};
+                    }}
+                    foundCount++;
+                }}
+            }}
+            return null;
+        }}
+        
+        // 查找列表位置（渲染后处理版本，改进匹配逻辑）
+        function findListPositionPostRender(element, markdownLines, isOrdered) {{
+            const firstLi = element.querySelector('li');
+            if (!firstLi) return null;
+            
+            // 获取第一个列表项的文本（去除所有格式）
+            const firstLiText = firstLi.textContent.trim();
+            if (!firstLiText) return null;
+            
+            // 获取所有列表项的文本（用于更准确的匹配）
+            const allListItems = Array.from(element.querySelectorAll('li')).map(li => li.textContent.trim());
+            
+            // 查找第一个列表项
+            for (let i = 0; i < markdownLines.length; i++) {{
+                const line = markdownLines[i].trim();
+                const listPattern = isOrdered ? /^(\\d+)\\.\\s+(.+)$/ : /^[-*+]\\s+(.+)$/;
+                const match = line.match(listPattern);
+                
+                if (match) {{
+                    // 对于有序列表：match[1] 是数字，match[2] 是文本
+                    // 对于无序列表：match[1] 是文本
+                    const listItemText = isOrdered ? match[2] : match[1];
+                    if (!listItemText) continue;
+                    
+                    // 规范化文本（去除 markdown 格式）
+                    const normalizedListItem = listItemText.trim()
+                        .replace(/\\*\\*([^*]+)\\*\\*/g, '$1')
+                        .replace(/\\*([^*]+)\\*/g, '$1')
+                        .replace(/`([^`]+)`/g, '$1')
+                        .replace(/\\[([^\\]]+)\\]\\([^)]+\\)/g, '$1')
+                        .replace(/\\s+/g, ' ');
+                    const normalizedFirstLi = firstLiText.replace(/\\s+/g, ' ').trim();
+                    
+                    // 更宽松的匹配：检查前20个字符是否匹配，或者检查是否包含关键文本
+                    const matchLength = Math.min(20, Math.min(normalizedListItem.length, normalizedFirstLi.length));
+                    if (matchLength > 0 && (
+                        normalizedListItem.substring(0, matchLength) === normalizedFirstLi.substring(0, matchLength) ||
+                        normalizedListItem.includes(normalizedFirstLi.substring(0, Math.min(15, normalizedFirstLi.length))) ||
+                        normalizedFirstLi.includes(normalizedListItem.substring(0, Math.min(15, normalizedListItem.length)))
+                    )) {{
+                        // 找到列表开始，向后扩展找到列表结束
+                        let listStart = i;
+                        let listEnd = i;
+                        
+                        // 向前查找：可能列表前面有空行
+                        while (listStart > 0 && markdownLines[listStart - 1].trim() === '') {{
+                            listStart--;
+                        }}
+                        
+                        // 向后查找：找到所有列表行
+                        while (listEnd < markdownLines.length - 1) {{
+                            const nextLine = markdownLines[listEnd + 1];
+                            const nextLineTrimmed = nextLine.trim();
+                            
+                            const isNextListLine = isOrdered ? /^\\d+\\.\\s+/.test(nextLineTrimmed) :
+                                                             /^[-*+]\\s+/.test(nextLineTrimmed);
+                            const isIndented = nextLineTrimmed === '' || 
+                                              nextLine.startsWith('  ') || 
+                                              nextLine.startsWith('\\t');
+                            
+                            if (isNextListLine || isIndented) {{
+                                listEnd++;
+                            }} else {{
+                                break;
+                            }}
+                        }}
+                        
+                        // 验证：检查找到的列表区域是否包含多个列表项（提高准确性）
+                        const listContent = markdownLines.slice(listStart, listEnd + 1).join('\\n');
+                        let listItemCount = 0;
+                        for (let j = listStart; j <= listEnd; j++) {{
+                            const line = markdownLines[j].trim();
+                            if ((isOrdered && /^\\d+\\.\\s+/.test(line)) || (!isOrdered && /^[-*+]\\s+/.test(line))) {{
+                                listItemCount++;
+                            }}
+                        }}
+                        
+                        // 如果找到的列表项数量与 DOM 中的列表项数量匹配（或接近），认为匹配成功
+                        if (listItemCount >= Math.min(allListItems.length, 2)) {{
+                            return {{ start: listStart, end: listEnd }};
+                        }}
+                    }}
+                }}
+            }}
+            
+            // 如果精确匹配失败，尝试更宽松的匹配：只匹配第一个列表项的前10个字符
+            if (firstLiText.length > 10) {{
+                const searchText = firstLiText.substring(0, 10);
+                for (let i = 0; i < markdownLines.length; i++) {{
+                    const line = markdownLines[i].trim();
+                    const listPattern = isOrdered ? /^\\d+\\.\\s+(.+)$/ : /^[-*+]\\s+(.+)$/;
+                    const match = line.match(listPattern);
+                    
+                    if (match) {{
+                        const listItemText = isOrdered ? match[2] : match[1];
+                        if (listItemText && listItemText.includes(searchText)) {{
+                            let listStart = i;
+                            let listEnd = i;
+                            
+                            while (listEnd < markdownLines.length - 1) {{
+                                const nextLine = markdownLines[listEnd + 1].trim();
+                                const isNextListLine = isOrdered ? /^\\d+\\.\\s+/.test(nextLine) :
+                                                             /^[-*+]\\s+/.test(nextLine);
+                                if (isNextListLine || nextLine === '') {{
+                                    listEnd++;
+                                }} else {{
+                                    break;
+                                }}
+                            }}
+                            
+                            return {{ start: listStart, end: listEnd }};
+                        }}
+                    }}
+                }}
+            }}
+            
+            return null;
+        }}
+        
+        // 查找表格位置（渲染后处理版本，改进匹配逻辑）
+        function findTablePositionPostRender(element, markdownLines) {{
+            // 获取表格的所有单元格文本
+            const allCells = element.querySelectorAll('th, td');
+            if (allCells.length === 0) return null;
+            
+            // 提取所有单元格的文本（去除空白和换行）
+            const cellTexts = Array.from(allCells).map(cell => {{
+                return cell.textContent.trim().replace(/\\s+/g, ' ');
+            }}).filter(text => text.length > 0);
+            
+            if (cellTexts.length === 0) return null;
+            
+            // 使用前几个单元格的文本进行匹配（更可靠）
+            const searchTexts = cellTexts.slice(0, Math.min(3, cellTexts.length));
+            
+            // 查找包含 | 的行
+            for (let i = 0; i < markdownLines.length; i++) {{
+                const line = markdownLines[i].trim();
+                if (!line.includes('|')) continue;
+                
+                // 检查这一行是否包含表格的单元格文本
+                let matches = false;
+                for (const searchText of searchTexts) {{
+                    if (searchText.length > 0 && line.includes(searchText.substring(0, Math.min(15, searchText.length)))) {{
+                        matches = true;
+                        break;
+                    }}
+                }}
+                
+                if (matches) {{
+                    // 找到表格开始，向后扩展找到表格结束
+                    let tableStart = i;
+                    let tableEnd = i;
+                    
+                    // 向前查找空行（最多向前3行）
+                    let forwardCount = 0;
+                    while (tableStart > 0 && forwardCount < 3 && markdownLines[tableStart - 1].trim() === '') {{
+                        tableStart--;
+                        forwardCount++;
+                    }}
+                    
+                    // 向后查找所有表格行（包括分隔行和空行）
+                    while (tableEnd < markdownLines.length - 1) {{
+                        const nextLine = markdownLines[tableEnd + 1];
+                        const nextLineTrimmed = nextLine.trim();
+                        
+                        // 如果是表格行（包含 |）或者是空行，继续
+                        if (nextLineTrimmed.includes('|') || nextLineTrimmed === '') {{
+                            tableEnd++;
+                        }} else {{
+                            // 如果下一行不是表格行，检查是否是表格内的空行（最多允许1个空行）
+                            if (tableEnd + 2 < markdownLines.length) {{
+                                const nextNextLine = markdownLines[tableEnd + 2].trim();
+                                if (nextNextLine.includes('|')) {{
+                                    tableEnd++;
+                                }} else {{
+                                    break;
+                                }}
+                            }} else {{
+                                break;
+                            }}
+                        }}
+                    }}
+                    
+                    // 验证：检查找到的表格区域是否真的包含我们查找的文本
+                    const tableContent = markdownLines.slice(tableStart, tableEnd + 1).join('\\n');
+                    let foundMatch = false;
+                    for (const searchText of searchTexts) {{
+                        if (tableContent.includes(searchText.substring(0, Math.min(10, searchText.length)))) {{
+                            foundMatch = true;
+                            break;
+                        }}
+                    }}
+                    
+                    if (foundMatch) {{
+                        return {{ start: tableStart, end: tableEnd }};
+                    }}
+                }}
+            }}
+            
+            // 如果精确匹配失败，尝试更宽松的匹配
+            // 只使用第一个单元格的文本
+            if (cellTexts.length > 0) {{
+                const firstCellText = cellTexts[0];
+                for (let i = 0; i < markdownLines.length; i++) {{
+                    const line = markdownLines[i].trim();
+                    if (line.includes('|') && firstCellText.length > 0 && line.includes(firstCellText.substring(0, Math.min(10, firstCellText.length)))) {{
+                        let tableStart = i;
+                        let tableEnd = i;
+                        
+                        // 向后查找所有表格行
+                        while (tableEnd < markdownLines.length - 1) {{
+                            const nextLine = markdownLines[tableEnd + 1].trim();
+                            if (nextLine.includes('|') || nextLine === '') {{
+                                tableEnd++;
+                            }} else {{
+                                break;
+                            }}
+                        }}
+                        
+                        return {{ start: tableStart, end: tableEnd }};
+                    }}
+                }}
+            }}
+            
+            return null;
+        }}
+        
+        // 查找代码块位置（渲染后处理版本）
+        function findCodePositionPostRender(element, markdownLines) {{
+            const codeText = element.textContent.trim();
+            if (!codeText) return null;
+            
+            for (let i = 0; i < markdownLines.length; i++) {{
+                if (markdownLines[i].includes('```')) {{
+                    let codeStart = i;
+                    let codeEnd = i;
+                    
+                    // 查找代码块结束
+                    for (let j = i + 1; j < markdownLines.length; j++) {{
+                        if (markdownLines[j].includes('```')) {{
+                            codeEnd = j;
+                            break;
+                        }}
+                    }}
+                    
+                    // 检查代码块内容是否匹配
+                    const codeBlockContent = markdownLines.slice(codeStart, codeEnd + 1).join('\\n');
+                    if (codeBlockContent.includes(codeText.substring(0, 50))) {{
+                        return {{ start: codeStart, end: codeEnd }};
+                    }}
+                }}
+            }}
+            return null;
+        }}
+        
+        // 查找引用位置（渲染后处理版本）
+        function findBlockquotePositionPostRender(element, markdownLines) {{
+            const quoteText = element.textContent.trim();
+            if (!quoteText) return null;
+            
+            for (let i = 0; i < markdownLines.length; i++) {{
+                const line = markdownLines[i].trim();
+                if (line.startsWith('>')) {{
+                    const quoteContent = line.substring(1).trim();
+                    if (quoteContent.includes(quoteText.substring(0, 20))) {{
+                        let quoteStart = i;
+                        let quoteEnd = i;
+                        
+                        // 向后扩展找到引用结束
+                        while (quoteEnd < markdownLines.length - 1) {{
+                            const nextLine = markdownLines[quoteEnd + 1].trim();
+                            if (nextLine.startsWith('>') || (nextLine === '' && quoteEnd + 2 < markdownLines.length)) {{
+                                quoteEnd++;
+                            }} else {{
+                                break;
+                            }}
+                        }}
+                        
+                        return {{ start: quoteStart, end: quoteEnd }};
+                    }}
+                }}
+            }}
+            return null;
+        }}
+        
+        // 查找列表项位置（渲染后处理版本）
+        function findListItemPositionPostRender(element, markdownLines) {{
+            const liText = element.textContent.trim();
+            if (!liText) return null;
+            
+            for (let i = 0; i < markdownLines.length; i++) {{
+                const line = markdownLines[i].trim();
+                const listPattern = /^[-*+]\\s+(.+)$|^(\\d+)\\.\\s+(.+)$/;
+                const match = line.match(listPattern);
+                
+                if (match) {{
+                    const listItemText = match[1] || match[3];
+                    const normalizedListItem = listItemText.trim()
+                        .replace(/\\*\\*([^*]+)\\*\\*/g, '$1')
+                        .replace(/\\*([^*]+)\\*/g, '$1')
+                        .replace(/`([^`]+)`/g, '$1')
+                        .replace(/\\[([^\\]]+)\\]\\([^)]+\\)/g, '$1');
+                    const normalizedLi = liText.replace(/\\s+/g, ' ').trim();
+                    
+                    if (normalizedListItem.includes(normalizedLi.substring(0, 20)) ||
+                        normalizedLi.includes(normalizedListItem.substring(0, 20))) {{
+                        return {{ start: i, end: i }};
+                    }}
+                }}
+            }}
+            return null;
+        }}
+        
+        // 通用查找（用于其他元素）
+        function findGenericPositionPostRender(element, markdownLines) {{
+            const elementText = element.textContent.trim();
+            if (!elementText) return null;
+            
+            for (let i = 0; i < markdownLines.length; i++) {{
+                const line = markdownLines[i].trim();
+                if (line && line.includes(elementText.substring(0, 30))) {{
+                    return {{ start: i, end: i }};
+                }}
+            }}
+            return null;
+        }}
+        
+        // 查找元素在 markdown 中的位置（根据元素类型使用不同策略）
+        function findElementPositionInMarkdown(element, markdownLines, tagName, elementIndex) {{
+            const elementText = element.textContent.trim();
+            if (!elementText) return null;
+            
+            // 根据元素类型使用不同的匹配策略
+            switch (tagName) {{
+                case 'h1':
+                case 'h2':
+                case 'h3':
+                case 'h4':
+                case 'h5':
+                case 'h6':
+                    return findHeadingPosition(element, markdownLines, parseInt(tagName.charAt(1)));
+                    
+                case 'p':
+                    return findParagraphPosition(element, markdownLines, elementIndex);
+                    
+                case 'ul':
+                case 'ol':
+                    return findListPositionPostRender(element, markdownLines, tagName === 'ol');
+                    
+                case 'li':
+                    return findListItemPositionPostRender(element, markdownLines);
+                    
+                case 'table':
+                    return findTablePositionPostRender(element, markdownLines);
+                    
+                case 'blockquote':
+                    return findBlockquotePositionPostRender(element, markdownLines);
+                    
+                case 'pre':
+                case 'code':
+                    return findCodePositionPostRender(element, markdownLines);
+                    
+                default:
+                    return findGenericPositionPostRender(element, markdownLines);
+            }}
+        }}
+        
+        // 核心函数：为 DOM 元素添加行号（渲染后处理）
+        function markElementsWithLineNumbers(container, markdownContent, frontMatterOffset) {{
+            try {{
+                const markdownLines = markdownContent.split('\\n');
+                
+                // 定义需要标记的元素类型（优先处理表格和列表，因为它们更容易出错）
+                const elementTypes = ['table', 'ul', 'ol', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'p', 'li', 'blockquote', 'pre', 'code'];
+                
+                elementTypes.forEach(tagName => {{
+                    const elements = container.querySelectorAll(tagName);
+                    elements.forEach((element, index) => {{
+                        // 如果已经有行号，跳过
+                        if (element.hasAttribute('data-line-start')) return;
+                        
+                        // 通过元素内容在 markdown 中查找位置
+                        const position = findElementPositionInMarkdown(element, markdownLines, tagName, index);
+                        
+                        if (position) {{
+                            element.setAttribute('data-line-start', position.start + 1 + frontMatterOffset);
+                            element.setAttribute('data-line-end', position.end + 1 + frontMatterOffset);
+                            element.setAttribute('data-line-method', 'post-render');
+                        }} else {{
+                            // 如果找不到位置，记录警告（用于调试）
+                            if (tagName === 'table' || tagName === 'ul' || tagName === 'ol') {{
+                                console.warn(`[markElementsWithLineNumbers] 无法定位 ${{tagName}} 元素位置:`, {{
+                                    tag: tagName,
+                                    text: element.textContent.substring(0, 50),
+                                    index: index
+                                }});
+                            }}
+                        }}
+                    }});
+                }});
+            }} catch (error) {{
+                console.error('[markElementsWithLineNumbers] 错误:', error);
+                // 不抛出错误，让调用者处理
+            }}
+        }}
+        
+        // ========== 渲染后处理相关函数定义结束 ==========
+        
+        // 专业方案：渲染后处理（参考 Typora）
+        // 第一步：正常渲染 Markdown（只保留标题 ID 生成）
         function parseMarkdownWithLineNumbers(markdownContent, frontMatterOffset = 0) {{
             if (typeof marked === 'undefined') {{
                 console.error('marked.js is not loaded');
@@ -4347,251 +4830,45 @@ class UnifiedHandler(BaseHTTPRequestHandler):
             }}
             
             try {{
-                // 重置标题 ID 跟踪器
+                // 重置标题 ID 跟踪器（用于 generateTOC）
                 if (!window._headingIds) window._headingIds = new Map();
                 window._headingIds.clear();
                 
                 // 预处理：将 wiki-style 链接 [[文本]] 转换为 markdown 链接格式
-                // 这样 marked.js 可以正确识别并渲染为链接
                 markdownContent = markdownContent.replace(/\\[\\[([^\\]]+)\\]\\]/g, function(match, linkText) {{
-                    // 将 [[文本]] 转换为 [文本](#文本) 格式
                     const normalizedText = linkText.trim().toLowerCase().replace(/\\s+/g, '-');
                     return `[${{linkText}}](#${{normalizedText}})`;
                 }});
                 
-                // 使用 marked.lexer 获取 tokens（包含行号信息）
-                const tokens = marked.lexer(markdownContent);
-                
-                // 创建自定义 renderer
+                // 创建自定义 renderer（只用于标题 ID 生成，保持与 generateTOC 一致）
                 const renderer = new marked.Renderer();
-                // 使用 Map 来跟踪每个 token 类型的使用次数
-                const tokenCounters = new Map();
-                
-                // 保存原始 renderer 方法
                 const originalHeading = renderer.heading.bind(renderer);
-                const originalParagraph = renderer.paragraph.bind(renderer);
-                const originalList = renderer.list.bind(renderer);
-                const originalListItem = renderer.listitem.bind(renderer);
-                const originalBlockquote = renderer.blockquote.bind(renderer);
-                const originalCode = renderer.code.bind(renderer);
-                const originalTable = renderer.table.bind(renderer);
-                const originalTableRow = renderer.tablerow.bind(renderer);
-                const originalTableCell = renderer.tablecell.bind(renderer);
                 
-                // 自定义 heading renderer
+                // 只自定义 heading renderer（用于生成 ID，不影响其他功能）
                 renderer.heading = function(text, level) {{
-                const counter = (tokenCounters.get('heading') || 0);
-                tokenCounters.set('heading', counter + 1);
-                
-                // 查找对应的 heading token
-                let foundCount = 0;
-                for (let i = 0; i < tokens.length; i++) {{
-                    if (tokens[i].type === 'heading' && tokens[i].depth === level) {{
-                        if (foundCount === counter) {{
-                            const token = tokens[i];
-                            if (token.position) {{
-                                // marked 的行号从 0 开始，需要 +1，并加上 front matter 偏移
-                                const startLine = token.position.start.line + 1 + frontMatterOffset;
-                                const endLine = token.position.end.line + 1 + frontMatterOffset;
-                                
-                                // 从 HTML 文本中提取纯文本，确保 ID 生成与 textContent 一致
-                                const tempDiv = document.createElement('div');
-                                tempDiv.innerHTML = text;
-                                const plainText = tempDiv.textContent || tempDiv.innerText || '';
-                                
-                                // 生成 ID：与 generateTOC 中的逻辑完全一致
-                                let id = plainText.trim().toLowerCase().replace(/[^\\w\\u4e00-\\u9fa5]+/g, '-');
-                                // 移除首尾的连字符
-                                id = id.replace(/^-+|-+$/g, '');
-                                
-                                // 确保 ID 唯一（如果已存在，添加序号）
-                                let uniqueId = id;
-                                let idCounter = 0;
-                                // 注意：这里不能直接使用 document.getElementById，因为元素还没插入 DOM
-                                // 我们使用一个临时 Map 来跟踪已使用的 ID
-                                if (!window._headingIds) window._headingIds = new Map();
-                                while (window._headingIds.has(uniqueId)) {{
-                                    uniqueId = id + '-' + idCounter;
-                                    idCounter++;
-                                }}
-                                window._headingIds.set(uniqueId, true);
-                                
-                                return `<h${{level}} id="${{uniqueId}}" data-line-start="${{startLine}}" data-line-end="${{endLine}}" data-line-method="parsed">${{text}}</h${{level}}>`;
-                            }}
-                            break;
-                        }}
-                        foundCount++;
+                    // 从 HTML 文本中提取纯文本
+                    const tempDiv = document.createElement('div');
+                    tempDiv.innerHTML = text;
+                    const plainText = tempDiv.textContent || tempDiv.innerText || '';
+                    
+                    // 生成 ID：与 generateTOC 中的逻辑完全一致
+                    let id = plainText.trim().toLowerCase().replace(/[^\\w\\u4e00-\\u9fa5]+/g, '-');
+                    id = id.replace(/^-+|-+$/g, '');
+                    
+                    // 确保 ID 唯一
+                    let uniqueId = id;
+                    let idCounter = 0;
+                    if (!window._headingIds) window._headingIds = new Map();
+                    while (window._headingIds.has(uniqueId)) {{
+                        uniqueId = id + '-' + idCounter;
+                        idCounter++;
                     }}
-                }}
-                return originalHeading(text, level);
-            }};
-            
-                // 自定义 paragraph renderer
-                renderer.paragraph = function(text) {{
-                const counter = (tokenCounters.get('paragraph') || 0);
-                tokenCounters.set('paragraph', counter + 1);
-                
-                let foundCount = 0;
-                for (let i = 0; i < tokens.length; i++) {{
-                    if (tokens[i].type === 'paragraph') {{
-                        if (foundCount === counter) {{
-                            const token = tokens[i];
-                            if (token.position) {{
-                                const startLine = token.position.start.line + 1 + frontMatterOffset;
-                                const endLine = token.position.end.line + 1 + frontMatterOffset;
-                                return `<p data-line-start="${{startLine}}" data-line-end="${{endLine}}" data-line-method="parsed">${{text}}</p>`;
-                            }}
-                            break;
-                        }}
-                        foundCount++;
-                    }}
-                }}
-                return originalParagraph(text);
-            }};
-            
-                // 自定义 list renderer
-                renderer.list = function(body, ordered, start) {{
-                const listType = ordered ? 'ordered_list' : 'list';
-                const counter = (tokenCounters.get(listType) || 0);
-                tokenCounters.set(listType, counter + 1);
-                
-                let foundCount = 0;
-                for (let i = 0; i < tokens.length; i++) {{
-                    if (tokens[i].type === listType) {{
-                        if (foundCount === counter) {{
-                            const token = tokens[i];
-                            if (token.position) {{
-                                const startLine = token.position.start.line + 1 + frontMatterOffset;
-                                const endLine = token.position.end.line + 1 + frontMatterOffset;
-                                const tag = ordered ? 'ol' : 'ul';
-                                return `<${{tag}} data-line-start="${{startLine}}" data-line-end="${{endLine}}" data-line-method="parsed">${{body}}</${{tag}}>`;
-                            }}
-                            break;
-                        }}
-                        foundCount++;
-                    }}
-                }}
-                return originalList(body, ordered, start);
-            }};
-            
-                // 自定义 list item renderer
-                renderer.listitem = function(text, task, checked) {{
-                const counter = (tokenCounters.get('list_item') || 0);
-                tokenCounters.set('list_item', counter + 1);
-                
-                let foundCount = 0;
-                for (let i = 0; i < tokens.length; i++) {{
-                    if (tokens[i].type === 'list_item') {{
-                        if (foundCount === counter) {{
-                            const token = tokens[i];
-                            if (token.position) {{
-                                const startLine = token.position.start.line + 1 + frontMatterOffset;
-                                const endLine = token.position.end.line + 1 + frontMatterOffset;
-                                let html = `<li data-line-start="${{startLine}}" data-line-end="${{endLine}}" data-line-method="parsed">`;
-                                if (task) {{
-                                    html += `<input type="checkbox" disabled ${{checked ? 'checked' : ''}}> `;
-                                }}
-                                html += text;
-                                html += `</li>`;
-                                return html;
-                            }}
-                            break;
-                        }}
-                        foundCount++;
-                    }}
-                }}
-                return originalListItem(text, task, checked);
-            }};
-            
-                // 自定义 blockquote renderer
-                renderer.blockquote = function(quote) {{
-                const counter = (tokenCounters.get('blockquote') || 0);
-                tokenCounters.set('blockquote', counter + 1);
-                
-                let foundCount = 0;
-                for (let i = 0; i < tokens.length; i++) {{
-                    if (tokens[i].type === 'blockquote') {{
-                        if (foundCount === counter) {{
-                            const token = tokens[i];
-                            if (token.position) {{
-                                const startLine = token.position.start.line + 1 + frontMatterOffset;
-                                const endLine = token.position.end.line + 1 + frontMatterOffset;
-                                return `<blockquote data-line-start="${{startLine}}" data-line-end="${{endLine}}" data-line-method="parsed">${{quote}}</blockquote>`;
-                            }}
-                            break;
-                        }}
-                        foundCount++;
-                    }}
-                }}
-                return originalBlockquote(quote);
-            }};
-            
-                // 自定义 code renderer
-                renderer.code = function(code, infostring, escaped) {{
-                const counter = (tokenCounters.get('code') || 0);
-                tokenCounters.set('code', counter + 1);
-                
-                let foundCount = 0;
-                for (let i = 0; i < tokens.length; i++) {{
-                    if (tokens[i].type === 'code') {{
-                        if (foundCount === counter) {{
-                            const token = tokens[i];
-                            if (token.position) {{
-                                const startLine = token.position.start.line + 1 + frontMatterOffset;
-                                const endLine = token.position.end.line + 1 + frontMatterOffset;
-                                const lang = (infostring || '').match(/\S*/)[0];
-                                const codeClass = lang ? ` class="language-${{lang}}"` : '';
-                                return `<pre data-line-start="${{startLine}}" data-line-end="${{endLine}}" data-line-method="parsed"><code${{codeClass}}>${{escaped ? code : escapeHtml(code)}}</code></pre>`;
-                            }}
-                            break;
-                        }}
-                        foundCount++;
-                    }}
-                }}
-                return originalCode(code, infostring, escaped);
-            }};
-            
-                // 自定义 table renderer
-                renderer.table = function(header, body) {{
-                const counter = (tokenCounters.get('table') || 0);
-                tokenCounters.set('table', counter + 1);
-                
-                let foundCount = 0;
-                for (let i = 0; i < tokens.length; i++) {{
-                    if (tokens[i].type === 'table') {{
-                        if (foundCount === counter) {{
-                            const token = tokens[i];
-                            if (token.position) {{
-                                const startLine = token.position.start.line + 1 + frontMatterOffset;
-                                const endLine = token.position.end.line + 1 + frontMatterOffset;
-                                return `<table data-line-start="${{startLine}}" data-line-end="${{endLine}}" data-line-method="parsed">
-                                    <thead>${{header}}</thead>
-                                    <tbody>${{body}}</tbody>
-                                </table>`;
-                            }}
-                            break;
-                        }}
-                        foundCount++;
-                    }}
-                }}
-                return originalTable(header, body);
-            }};
-            
-                // 自定义 table row renderer（为每个 tr 标记行号）
-                renderer.tablerow = function(content) {{
-                    // 表格行的行号继承自父级 table，这里不单独标记
-                    // td/th 会通过父级 tr 和 table 获取行号
-                    return `<tr>${{content}}</tr>`;
+                    window._headingIds.set(uniqueId, true);
+                    
+                    return `<h${{level}} id="${{uniqueId}}">${{text}}</h${{level}}>`;
                 }};
                 
-                // 自定义 table cell renderer（td/th 使用父级 tr 的行号）
-                renderer.tablecell = function(content, flags) {{
-                    const tag = flags.header ? 'th' : 'td';
-                    // td/th 的行号继承自父级 tr 和 table，这里不单独标记
-                    return `<${{tag}}>${{content}}</${{tag}}>`;
-                }};
-                
-                // 使用自定义 renderer 解析
+                // 使用标准 marked.parse 渲染（不添加行号）
                 marked.setOptions({{
                     renderer: renderer,
                     breaks: true,
@@ -4600,17 +4877,26 @@ class UnifiedHandler(BaseHTTPRequestHandler):
                     smartLists: true
                 }});
                 
-                // 使用 parser 而不是 parse，因为我们已经有了 tokens
-                return marked.parser(tokens);
+                const htmlContent = marked.parse(markdownContent);
+                
+                // 第二步：创建临时 DOM 容器进行渲染后处理
+                const tempContainer = document.createElement('div');
+                tempContainer.innerHTML = htmlContent;
+                
+                // 第三步：为所有元素添加行号（渲染后处理）
+                markElementsWithLineNumbers(tempContainer, markdownContent, frontMatterOffset);
+                
+                return tempContainer.innerHTML;
             }} catch (error) {{
-                console.error('Error in parseMarkdownWithLineNumbers:', error);
-                // 如果解析失败，尝试使用简单的 marked.parse
-                try {{
-                    return marked.parse(markdownContent);
-                }} catch (parseError) {{
-                    console.error('Error in marked.parse fallback:', parseError);
-                    return '<div style="padding: 20px; color: #d73a49;">解析 Markdown 时出错：' + parseError.message + '</div>';
-                }}
+                console.error('[parseMarkdownWithLineNumbers] 严重错误:', error);
+                console.error('[parseMarkdownWithLineNumbers] 错误堆栈:', error.stack);
+                // 尝试返回带错误提示的 HTML，而不是静默失败
+                const errorMsg = error.message || '未知错误';
+                return '<div style="padding: 20px; color: #d73a49; border: 2px solid #d73a49; border-radius: 4px; background: #fff5f5;">' +
+                       '<strong>⚠️ Markdown 解析错误</strong><br>' +
+                       '错误信息: ' + escapeHtml(errorMsg) + '<br>' +
+                       '<small>请检查控制台获取详细信息，或刷新页面重试。</small>' +
+                       '</div>';
             }}
         }}
         
@@ -4761,8 +5047,15 @@ class UnifiedHandler(BaseHTTPRequestHandler):
             const contentToRender = removeFrontMatter(fileContent);
             const contentLines = contentToRender.split('\\n');
             
-            // 获取所有可编辑元素
-            const editableElements = container.querySelectorAll('h1, h2, h3, h4, h5, h6, p, li, blockquote, td, pre, code, ul, ol');
+            // 获取所有可编辑元素（包含所有 Markdown 元素）
+            const editableElements = container.querySelectorAll(
+                'h1, h2, h3, h4, h5, h6, ' +  // 标题
+                'p, ' +                        // 段落
+                'ul, ol, li, ' +               // 列表
+                'blockquote, ' +               // 引用
+                'pre, code, ' +                // 代码
+                'table, thead, tbody, tr, th, td' // 表格
+            );
             
             // 统计标记结果
             let markedCount = 0;
@@ -5008,46 +5301,383 @@ class UnifiedHandler(BaseHTTPRequestHandler):
         function setupInlineEditing(container) {{
             if (permission !== 'edit') return;
             
-            // 为每个可编辑元素添加双击事件
-            const editableElements = container.querySelectorAll('h1, h2, h3, h4, h5, h6, p, li, blockquote, td, pre, code, ul, ol');
+            // 为每个可编辑元素添加双击事件（包含所有 Markdown 元素）
+            const editableElements = container.querySelectorAll(
+                'h1, h2, h3, h4, h5, h6, ' +  // 标题
+                'p, ' +                        // 段落
+                'ul, ol, li, ' +               // 列表
+                'blockquote, ' +               // 引用
+                'pre, code, ' +                // 代码
+                'table, thead, tbody, tr, th, td' // 表格
+            );
             
             editableElements.forEach((element) => {{
-                // 添加双击事件
+                // 添加双击事件和视觉提示
+                element.style.cursor = 'pointer';
+                element.title = '双击编辑';
+                
+                // 添加鼠标悬停效果（让用户知道可编辑区域）
+                element.style.transition = 'background-color 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease';
+                element.style.borderRadius = '3px';
+                
+                // 鼠标进入：高亮显示
+                element.addEventListener('mouseenter', function(e) {{
+                    e.stopPropagation();
+                    // 根据元素类型设置不同的悬停效果
+                    const tagName = this.tagName.toLowerCase();
+                    if (tagName === 'table') {{
+                        this.style.backgroundColor = '#f0f8ff';
+                        this.style.border = '2px solid #4a90e2';
+                        this.style.boxShadow = '0 2px 8px rgba(74, 144, 226, 0.3)';
+                    }} else if (tagName === 'ul' || tagName === 'ol') {{
+                        this.style.backgroundColor = '#fff9e6';
+                        this.style.border = '2px solid #ffc107';
+                        this.style.boxShadow = '0 2px 8px rgba(255, 193, 7, 0.3)';
+                    }} else if (tagName === 'th' || tagName === 'td') {{
+                        this.style.backgroundColor = '#e3f2fd';
+                        this.style.border = '1px solid #2196f3';
+                    }} else {{
+                        this.style.backgroundColor = '#f5f5f5';
+                        this.style.border = '2px dashed #999';
+                        this.style.boxShadow = '0 2px 4px rgba(0, 0, 0, 0.1)';
+                    }}
+                }});
+                
+                // 鼠标离开：恢复原样
+                element.addEventListener('mouseleave', function(e) {{
+                    e.stopPropagation();
+                    this.style.backgroundColor = '';
+                    this.style.border = '';
+                    this.style.boxShadow = '';
+                }});
+                
+                // 双击事件
                 element.addEventListener('dblclick', function(e) {{
                     e.stopPropagation();
+                    e.preventDefault();
                     editElementInline(this);
                 }});
             }});
         }}
         
+        // 渲染后反向查找：通过元素内容在 markdown 中定位位置（统一使用 PostRender 版本）
+        function findMarkdownPositionByElement(element, markdownLines) {{
+            const tagName = element.tagName.toLowerCase();
+            const elementText = element.textContent.trim();
+            
+            if (!elementText) return null;
+            
+            // 表格：智能查找表格位置（使用 PostRender 版本）
+            if (tagName === 'table') {{
+                return findTablePositionPostRender(element, markdownLines);
+            }}
+            
+            // 表格相关元素（thead, tbody, tr, th, td）：查找表格位置（通过父表格）
+            if (tagName === 'thead' || tagName === 'tbody' || tagName === 'tr' || tagName === 'td' || tagName === 'th') {{
+                let tableElement = element;
+                while (tableElement && tableElement.tagName.toLowerCase() !== 'table') {{
+                    tableElement = tableElement.parentElement;
+                }}
+                if (tableElement) {{
+                    return findTablePositionPostRender(tableElement, markdownLines);
+                }}
+            }}
+            
+            // 列表：智能查找列表位置（使用 PostRender 版本）
+            if (tagName === 'ul' || tagName === 'ol') {{
+                return findListPositionPostRender(element, markdownLines, tagName === 'ol');
+            }}
+            
+            // 列表项：查找单个列表项（使用 PostRender 版本）
+            if (tagName === 'li') {{
+                return findListItemPositionPostRender(element, markdownLines);
+            }}
+            
+            // 代码块：使用 PostRender 版本
+            if (tagName === 'pre' || tagName === 'code') {{
+                return findCodePositionPostRender(element, markdownLines);
+            }}
+            
+            // 引用：使用 PostRender 版本
+            if (tagName === 'blockquote') {{
+                return findBlockquotePositionPostRender(element, markdownLines);
+            }}
+            
+            // 标题：使用 findHeadingPosition
+            if (tagName.match(/^h[1-6]$/)) {{
+                const level = parseInt(tagName.charAt(1));
+                return findHeadingPosition(element, markdownLines, level);
+            }}
+            
+            // 段落：使用 findParagraphPosition（需要索引，这里使用 0）
+            if (tagName === 'p') {{
+                return findParagraphPosition(element, markdownLines, 0);
+            }}
+            
+            // 其他元素：使用通用查找
+            return findGenericPositionPostRender(element, markdownLines);
+        }}
+        
+        // 查找表格在 markdown 中的位置
+        function findTablePosition(tableElement, markdownLines) {{
+            // 获取表格的所有文本内容（用于验证）
+            const tableText = tableElement.textContent.trim();
+            const tableRows = tableElement.querySelectorAll('tr');
+            
+            if (tableRows.length === 0) return null;
+            
+            // 获取表头文本（用于更精确的匹配）
+            const headerRow = tableElement.querySelector('thead tr');
+            const headerText = headerRow ? headerRow.textContent.trim() : '';
+            
+            // 获取第一行数据文本
+            const firstDataRow = tableElement.querySelector('tbody tr');
+            const firstDataText = firstDataRow ? firstDataRow.textContent.trim() : '';
+            
+            // 查找包含 | 的行
+            for (let i = 0; i < markdownLines.length; i++) {{
+                const line = markdownLines[i].trim();
+                if (!line.includes('|')) continue;
+                
+                // 验证：检查这一行是否包含表头或第一行数据的内容
+                const lineMatches = (headerText && line.includes(headerText.substring(0, 20))) ||
+                                   (firstDataText && line.includes(firstDataText.substring(0, 20))) ||
+                                   (tableText && line.includes(tableText.substring(0, 30)));
+                
+                if (lineMatches) {{
+                    // 找到表格开始，向后扩展找到表格结束
+                    let tableStart = i;
+                    let tableEnd = i;
+                    
+                    // 向前查找：可能表格前面有空行
+                    while (tableStart > 0 && markdownLines[tableStart - 1].trim() === '') {{
+                        tableStart--;
+                    }}
+                    
+                    // 向后查找：找到所有表格行（包括空行分隔）
+                    while (tableEnd < markdownLines.length - 1) {{
+                        const nextLine = markdownLines[tableEnd + 1].trim();
+                        // 如果下一行包含 | 或者是空行，继续扩展
+                        if (nextLine.includes('|') || nextLine === '') {{
+                            tableEnd++;
+                        }} else {{
+                            break;
+                        }}
+                    }}
+                    
+                    // 验证：提取表格内容并检查是否匹配
+                    const tableContent = markdownLines.slice(tableStart, tableEnd + 1).join('\\n');
+                    if (tableContent.includes(headerText.substring(0, 15)) || 
+                        tableContent.includes(firstDataText.substring(0, 15)) ||
+                        tableContent.includes(tableText.substring(0, 30))) {{
+                        return {{ start: tableStart, end: tableEnd }};
+                    }}
+                }}
+            }}
+            
+            return null;
+        }}
+        
+        // 查找列表在 markdown 中的位置
+        function findListPosition(listElement, markdownLines) {{
+            // 获取第一个列表项
+            const firstLi = listElement.querySelector('li');
+            if (!firstLi) return null;
+            
+            const firstLiText = firstLi.textContent.trim();
+            if (!firstLiText) return null;
+            
+            // 获取所有列表项的文本（用于验证）
+            const allListItems = Array.from(listElement.querySelectorAll('li')).map(li => li.textContent.trim());
+            
+            // 查找以列表标记开头的行
+            for (let i = 0; i < markdownLines.length; i++) {{
+                const line = markdownLines[i].trim();
+                const isListLine = line.startsWith('- ') || line.startsWith('* ') || line.startsWith('+ ') || /^\\d+\\.\\s+/.test(line);
+                
+                if (isListLine) {{
+                    // 检查这一行是否包含第一个列表项的内容
+                    const lineMatches = line.includes(firstLiText.substring(0, 20)) || 
+                                       firstLiText.includes(line.replace(/^[-*+]\\s+|^\\d+\\.\\s+/, '').substring(0, 20));
+                    
+                    if (lineMatches) {{
+                        // 找到列表开始，向后扩展找到列表结束
+                        let listStart = i;
+                        let listEnd = i;
+                        
+                        // 向后查找：找到所有列表项（包括缩进的子项）
+                        while (listEnd < markdownLines.length - 1) {{
+                            const nextLine = markdownLines[listEnd + 1];
+                            const nextLineTrimmed = nextLine.trim();
+                            
+                            // 如果下一行是列表项、空行、或者是缩进的内容，继续扩展
+                            const isNextListLine = nextLineTrimmed.startsWith('- ') || 
+                                                  nextLineTrimmed.startsWith('* ') || 
+                                                  nextLineTrimmed.startsWith('+ ') || 
+                                                  /^\\d+\\.\\s+/.test(nextLineTrimmed);
+                            const isIndented = nextLineTrimmed === '' || nextLine.startsWith('  ') || nextLine.startsWith('\\t');
+                            
+                            if (isNextListLine || isIndented) {{
+                                listEnd++;
+                            }} else {{
+                                break;
+                            }}
+                        }}
+                        
+                        // 验证：检查找到的列表是否包含所有列表项
+                        const listContent = markdownLines.slice(listStart, listEnd + 1).join('\\n');
+                        let matchCount = 0;
+                        for (const itemText of allListItems.slice(0, 3)) {{ // 只检查前3项，避免过长
+                            if (listContent.includes(itemText.substring(0, 15))) {{
+                                matchCount++;
+                            }}
+                        }}
+                        
+                        // 如果至少匹配了第一个列表项，认为找到了
+                        if (matchCount > 0) {{
+                            return {{ start: listStart, end: listEnd }};
+                        }}
+                    }}
+                }}
+            }}
+            
+            return null;
+        }}
+        
+        // 查找单个列表项在 markdown 中的位置
+        function findListItemPosition(liElement, markdownLines) {{
+            const liText = liElement.textContent.trim();
+            if (!liText) return null;
+            
+            // 查找包含该文本的列表行
+            for (let i = 0; i < markdownLines.length; i++) {{
+                const line = markdownLines[i].trim();
+                const isListLine = line.startsWith('- ') || line.startsWith('* ') || line.startsWith('+ ') || /^\\d+\\.\\s+/.test(line);
+                
+                if (isListLine) {{
+                    const lineContent = line.replace(/^[-*+]\\s+|^\\d+\\.\\s+/, '').trim();
+                    if (lineContent.includes(liText.substring(0, 20)) || liText.includes(lineContent.substring(0, 20))) {{
+                        return {{ start: i, end: i }};
+                    }}
+                }}
+            }}
+            
+            return null;
+        }}
+        
         function editElementInline(element) {{
-            // 直接使用解析时标记的行号（方案1：在解析时标记）
+            // 防止重复编辑
+            if (element.classList.contains('editing')) return;
+            
+            // 获取当前内容
+            const content = fileContent;
+            if (!content) {{
+                showStatus('无法获取文件内容', 'error');
+                return;
+            }}
+            
+            const markdownLines = content.split('\\n');
             let startIndex = -1;
             let endIndex = -1;
-            let lineMethod = 'unknown';
+            let targetElement = element;
             
+            // 策略1：从当前元素获取行号
             if (element.hasAttribute('data-line-start')) {{
-                // 行号已在解析时标记，直接使用
                 startIndex = parseInt(element.getAttribute('data-line-start'));
                 endIndex = parseInt(element.getAttribute('data-line-end'));
-                lineMethod = element.getAttribute('data-line-method') || 'parsed';
-            }} else {{
-                // 如果没有标记（可能是动态添加的内容），尝试回退方案
-                showStatus('无法定位内容位置，请刷新页面后重试', 'error');
+                targetElement = element;
+            }}
+            // 策略2：从父元素获取行号（增加深度限制到10层，并优化查找逻辑）
+            else {{
+                let parent = element.parentElement;
+                let depth = 0;
+                const maxDepth = 10; // 增加到10层
+                
+                // 优先查找块级元素（包括表格相关元素）
+                const blockElements = ['ul', 'ol', 'table', 'thead', 'tbody', 'tr', 'blockquote', 'pre'];
+                const tagName = element.tagName.toLowerCase();
+                
+                // 根据当前元素类型，确定应该查找的父元素类型
+                let targetParentTypes = [];
+                if (tagName === 'thead' || tagName === 'tbody' || tagName === 'tr' || tagName === 'th' || tagName === 'td') {{
+                    // 表格相关元素：优先查找 table, thead, tbody, tr
+                    targetParentTypes = ['table', 'thead', 'tbody', 'tr'];
+                }} else if (tagName === 'li') {{
+                    // 列表项：优先查找 ul, ol
+                    targetParentTypes = ['ul', 'ol'];
+                }} else if (tagName === 'code') {{
+                    // 代码：优先查找 pre
+                    targetParentTypes = ['pre'];
+                }} else {{
+                    // 其他元素：查找所有块级元素
+                    targetParentTypes = blockElements;
+                }}
+                
+                while (parent && parent !== document.body && depth < maxDepth) {{
+                    const parentTagName = parent.tagName.toLowerCase();
+                    
+                    // 如果是目标父元素类型且有行号，优先使用
+                    if (targetParentTypes.includes(parentTagName) && parent.hasAttribute('data-line-start')) {{
+                        targetElement = parent;
+                        startIndex = parseInt(parent.getAttribute('data-line-start'));
+                        endIndex = parseInt(parent.getAttribute('data-line-end'));
+                        break;
+                    }}
+                    
+                    // 如果是其他块级元素且有行号，也使用（作为备选）
+                    if (blockElements.includes(parentTagName) && parent.hasAttribute('data-line-start')) {{
+                        targetElement = parent;
+                        startIndex = parseInt(parent.getAttribute('data-line-start'));
+                        endIndex = parseInt(parent.getAttribute('data-line-end'));
+                        break;
+                    }}
+                    
+                    // 其他元素也检查
+                    if (parent.hasAttribute('data-line-start')) {{
+                        targetElement = parent;
+                        startIndex = parseInt(parent.getAttribute('data-line-start'));
+                        endIndex = parseInt(parent.getAttribute('data-line-end'));
+                        break;
+                    }}
+                    
+                    parent = parent.parentElement;
+                    depth++;
+                }}
+            }}
+            
+            // 策略3：渲染后反向查找（智能文本匹配）
+            // 注意：这里 markdownLines 是完整文件内容，position 返回的行号也是基于完整文件的
+            if (startIndex < 0) {{
+                const position = findMarkdownPositionByElement(element, markdownLines);
+                if (position) {{
+                    startIndex = position.start;
+                    endIndex = position.end;
+                }}
+            }}
+            
+            // 如果仍然无法定位，显示错误
+            if (startIndex < 0) {{
+                console.error('[editElementInline] 无法定位内容位置:', {{
+                    tag: element.tagName,
+                    text: element.textContent.substring(0, 30),
+                    hasDataLineStart: element.hasAttribute('data-line-start'),
+                    parentHasDataLineStart: element.parentElement ? element.parentElement.hasAttribute('data-line-start') : false,
+                    dataLineStart: element.getAttribute('data-line-start'),
+                    dataLineEnd: element.getAttribute('data-line-end')
+                }});
+                showStatus('无法定位内容位置，请使用 Markdown 模式编辑', 'error');
                 return;
             }}
             
             // 获取front matter信息
-            const frontMatterInfo = getFrontMatterInfo(fileContent);
+            const frontMatterInfo = getFrontMatterInfo(content);
             
             // 确保不会编辑front matter部分
-            if (startIndex >= 0 && startIndex <= frontMatterInfo.end) {{
+            // startIndex 是基于完整文件的行号（从0开始），frontMatterInfo.end 也是基于完整文件的
+            if (startIndex <= frontMatterInfo.end) {{
                 showStatus('无法编辑front matter部分，请使用markdown模式编辑', 'error');
                 return;
             }}
-            
-            // 使用当前的fileContent重新构建markdownLines
-            const markdownLines = fileContent.split('\\n');
             
             // 验证索引有效性
             if (startIndex < 0 || startIndex >= markdownLines.length) {{
@@ -5055,138 +5685,101 @@ class UnifiedHandler(BaseHTTPRequestHandler):
                 return;
             }}
             
-            // 智能检测：判断是否需要区块编辑
-            // 如果该行的格式与上下文有强关联，就上下文一起编辑（区块编辑）
+            // 智能区块检测（精简版）
             const tagName = element.tagName.toLowerCase();
             let finalStartIndex = startIndex;
             let finalEndIndex = endIndex;
             
-            // 检测是否需要扩展为区块编辑
-            function shouldExpandToBlock(lineIndex, elementType) {{
-                if (lineIndex < 0 || lineIndex >= markdownLines.length) return false;
-                
-                const currentLine = markdownLines[lineIndex].trim();
-                if (!currentLine) return false;
-                
-                // 检查当前行的格式
-                const isList = /^[\\-*]\\s+|^\\d+\\.\\s+/.test(currentLine);
-                const isBlockquote = currentLine.startsWith('>');
-                const isCodeBlock = currentLine.includes('```');
-                const isTableRow = currentLine.includes('|');
-                const isHeading = /^#+\\s+/.test(currentLine);
-                
-                // 如果当前行是列表项，检查上下文是否也是列表
-                if (isList && elementType !== 'ul' && elementType !== 'ol') {{
-                    // 检查前后是否有其他列表项
-                    let hasContextList = false;
-                    // 检查前一行
-                    if (lineIndex > 0) {{
-                        const prevLine = markdownLines[lineIndex - 1].trim();
-                        if (/^[\\-*]\\s+|^\\d+\\.\\s+/.test(prevLine)) hasContextList = true;
+            // 表格相关元素：总是编辑整个表格
+            // 包括 table, thead, tbody, tr, th, td
+            if (tagName === 'table' || tagName === 'thead' || tagName === 'tbody' || 
+                tagName === 'tr' || tagName === 'td' || tagName === 'th') {{
+                // 如果是表格子元素，先找到表格元素
+                let tableElement = element;
+                if (tagName !== 'table') {{
+                    while (tableElement && tableElement.tagName.toLowerCase() !== 'table') {{
+                        tableElement = tableElement.parentElement;
                     }}
-                    // 检查后一行
-                    if (lineIndex < markdownLines.length - 1) {{
-                        const nextLine = markdownLines[lineIndex + 1].trim();
-                        if (/^[\\-*]\\s+|^\\d+\\.\\s+/.test(nextLine)) hasContextList = true;
-                    }}
-                    return hasContextList;
                 }}
                 
-                // 如果当前行是引用，检查上下文是否也是引用
-                if (isBlockquote) {{
-                    let hasContextQuote = false;
-                    if (lineIndex > 0) {{
-                        const prevLine = markdownLines[lineIndex - 1].trim();
-                        if (prevLine.startsWith('>')) hasContextQuote = true;
-                    }}
-                    if (lineIndex < markdownLines.length - 1) {{
-                        const nextLine = markdownLines[lineIndex + 1].trim();
-                        if (nextLine.startsWith('>')) hasContextQuote = true;
-                    }}
-                    return hasContextQuote;
-                }}
-                
-                // 如果当前行是表格行，总是返回true，强制区块编辑
-                // 表格通常包含表头、分隔行和多个数据行，需要整体编辑
-                if (isTableRow) {{
-                    return true;
-                }}
-                
-                // 段落：如果前后都是段落（非空行且不是特殊格式），则区块编辑
-                if (!isHeading && !isList && !isBlockquote && !isCodeBlock && !isTableRow) {{
-                    let hasContextParagraph = false;
-                    if (lineIndex > 0) {{
-                        const prevLine = markdownLines[lineIndex - 1].trim();
-                        if (prevLine && !/^[#*>\\-\\d+\\.\\s]/.test(prevLine)) hasContextParagraph = true;
-                    }}
-                    if (lineIndex < markdownLines.length - 1) {{
-                        const nextLine = markdownLines[lineIndex + 1].trim();
-                        if (nextLine && !/^[#*>\\-\\d+\\.\\s]/.test(nextLine)) hasContextParagraph = true;
-                    }}
-                    return hasContextParagraph;
-                }}
-                
-                return false;
-            }}
-            
-            // 如果需要区块编辑，扩展范围
-            if (shouldExpandToBlock(startIndex, tagName)) {{
-                // 向前扩展：查找相同格式的连续行
-                while (finalStartIndex > 0) {{
-                    const prevLine = markdownLines[finalStartIndex - 1].trim();
-                    const currentLine = markdownLines[finalStartIndex].trim();
-                    
-                    // 检查格式是否一致
-                    const currentIsList = /^[\\-*]\\s+|^\\d+\\.\\s+/.test(currentLine);
-                    const currentIsBlockquote = currentLine.startsWith('>');
-                    const currentIsTable = currentLine.includes('|');
-                    const currentIsParagraph = !/^[#*>\\-\\d+\\.\\s]/.test(currentLine) && currentLine;
-                    
-                    let shouldContinue = false;
-                    if (currentIsList && /^[\\-*]\\s+|^\\d+\\.\\s+/.test(prevLine)) shouldContinue = true;
-                    else if (currentIsBlockquote && prevLine.startsWith('>')) shouldContinue = true;
-                    else if (currentIsTable && prevLine.includes('|')) {{
-                        // 表格：继续扩展，包括表头、分隔行和所有数据行
-                        shouldContinue = true;
-                    }}
-                    else if (currentIsParagraph && prevLine && !/^[#*>\\-\\d+\\.\\s]/.test(prevLine)) shouldContinue = true;
-                    
-                    if (shouldContinue) {{
+                // 如果找到了表格元素且有行号，使用表格的行号
+                if (tableElement && tableElement.hasAttribute('data-line-start')) {{
+                    finalStartIndex = parseInt(tableElement.getAttribute('data-line-start'));
+                    finalEndIndex = parseInt(tableElement.getAttribute('data-line-end'));
+                }} else {{
+                    // 否则通过内容查找表格边界
+                    // 向前找到表格开始
+                    while (finalStartIndex > 0 && markdownLines[finalStartIndex - 1].includes('|')) {{
                         finalStartIndex--;
-                    }} else {{
-                        break;
                     }}
-                }}
-                
-                // 向后扩展：查找相同格式的连续行
-                while (finalEndIndex < markdownLines.length - 1) {{
-                    const nextLine = markdownLines[finalEndIndex + 1].trim();
-                    const currentLine = markdownLines[finalEndIndex].trim();
-                    
-                    // 检查格式是否一致
-                    const currentIsList = /^[\\-*]\\s+|^\\d+\\.\\s+/.test(currentLine);
-                    const currentIsBlockquote = currentLine.startsWith('>');
-                    const currentIsTable = currentLine.includes('|');
-                    const currentIsParagraph = !/^[#*>\\-\\d+\\.\\s]/.test(currentLine) && currentLine;
-                    
-                    let shouldContinue = false;
-                    if (currentIsList && /^[\\-*]\\s+|^\\d+\\.\\s+/.test(nextLine)) shouldContinue = true;
-                    else if (currentIsBlockquote && nextLine.startsWith('>')) shouldContinue = true;
-                    else if (currentIsTable && nextLine.includes('|')) {{
-                        // 表格：继续扩展，包括表头、分隔行和所有数据行
-                        shouldContinue = true;
-                    }}
-                    else if (currentIsParagraph && nextLine && !/^[#*>\\-\\d+\\.\\s]/.test(nextLine)) shouldContinue = true;
-                    
-                    if (shouldContinue) {{
+                    // 向后找到表格结束
+                    while (finalEndIndex < markdownLines.length - 1 && markdownLines[finalEndIndex + 1].includes('|')) {{
                         finalEndIndex++;
-                    }} else {{
-                        break;
                     }}
                 }}
             }}
+            // 列表相关元素：编辑整个列表块
+            // 包括 ul, ol, li
+            else if (tagName === 'li' || tagName === 'ul' || tagName === 'ol') {{
+                // 如果是列表项，先找到列表元素
+                let listElement = element;
+                if (tagName === 'li') {{
+                    while (listElement && listElement.tagName.toLowerCase() !== 'ul' && listElement.tagName.toLowerCase() !== 'ol') {{
+                        listElement = listElement.parentElement;
+                    }}
+                }}
+                
+                // 如果找到了列表元素且有行号，使用列表的行号
+                if (listElement && listElement.hasAttribute('data-line-start')) {{
+                    finalStartIndex = parseInt(listElement.getAttribute('data-line-start'));
+                    finalEndIndex = parseInt(listElement.getAttribute('data-line-end'));
+                }} else {{
+                    // 否则通过内容查找列表边界
+                    const isListLine = (line) => /^[\\s]*[-*+]\\s+|^[\\s]*\\d+\\.\\s+/.test(line);
+                    // 向前扩展
+                    while (finalStartIndex > 0 && isListLine(markdownLines[finalStartIndex - 1])) {{
+                        finalStartIndex--;
+                    }}
+                    // 向后扩展
+                    while (finalEndIndex < markdownLines.length - 1 && isListLine(markdownLines[finalEndIndex + 1])) {{
+                        finalEndIndex++;
+                    }}
+                }}
+            }}
+            // 代码块：编辑整个代码块
+            else if (tagName === 'pre' || tagName === 'code') {{
+                // 如果是 code 元素，先找到 pre 元素
+                let codeElement = element;
+                if (tagName === 'code') {{
+                    while (codeElement && codeElement.tagName.toLowerCase() !== 'pre') {{
+                        codeElement = codeElement.parentElement;
+                    }}
+                }}
+                
+                // 如果找到了 pre 元素且有行号，使用 pre 的行号
+                if (codeElement && codeElement.hasAttribute('data-line-start')) {{
+                    finalStartIndex = parseInt(codeElement.getAttribute('data-line-start'));
+                    finalEndIndex = parseInt(codeElement.getAttribute('data-line-end'));
+                }} else {{
+                    // 否则通过内容查找代码块边界
+                    // 查找 ``` 标记
+                    for (let i = finalStartIndex; i >= 0; i--) {{
+                        if (markdownLines[i].includes('```')) {{
+                            finalStartIndex = i;
+                            break;
+                        }}
+                    }}
+                    for (let i = finalEndIndex; i < markdownLines.length; i++) {{
+                        if (markdownLines[i].includes('```')) {{
+                            finalEndIndex = i;
+                            break;
+                        }}
+                    }}
+                }}
+            }}
+            // 其他情况：单行编辑（不扩展）
             
-            // 获取markdown内容（使用扩展后的范围）
+            // 获取要编辑的内容
             let markdownContent = '';
             if (finalStartIndex >= 0 && finalEndIndex >= finalStartIndex && finalEndIndex < markdownLines.length) {{
                 markdownContent = markdownLines.slice(finalStartIndex, finalEndIndex + 1).join('\\n');
@@ -5194,18 +5787,13 @@ class UnifiedHandler(BaseHTTPRequestHandler):
                 markdownContent = markdownLines[finalStartIndex];
                 finalEndIndex = finalStartIndex;
             }} else {{
-                showStatus('无法获取内容，请切换到markdown模式编辑', 'error');
+                showStatus('无法获取内容，请切换到 Markdown 模式编辑', 'error');
                 return;
             }}
             
             // 更新索引
             startIndex = finalStartIndex;
             endIndex = finalEndIndex;
-            
-            // 如果是估算的行号，给出提示
-            if (lineMethod === 'estimated' || lineMethod === 'realtime-estimated' || lineMethod === 'fallback') {{
-                showStatus('提示：使用估算位置，编辑后请检查内容是否正确', 'info');
-            }}
             
             // 确保编辑框显示原始markdown内容（去除前后空白，但保留内部格式）
             markdownContent = markdownContent.trim();
@@ -5218,7 +5806,9 @@ class UnifiedHandler(BaseHTTPRequestHandler):
             const lineCount = markdownContent.split('\\n').length;
             // 根据内容行数调整输入框大小
             // 表格需要更大的编辑区域，至少显示所有行
-            const isTable = tagName === 'td' || tagName === 'th' || (markdownContent.includes('|') && lineCount > 1);
+            const isTable = tagName === 'table' || tagName === 'thead' || tagName === 'tbody' || 
+                           tagName === 'tr' || tagName === 'td' || tagName === 'th' || 
+                           (markdownContent.includes('|') && lineCount > 1);
             const minRows = isTable ? Math.max(lineCount, 8) : Math.max(lineCount, 3);  // 表格至少8行高度
             input.rows = minRows;
             input.style.minHeight = Math.max(lineCount * 24, isTable ? 200 : 80) + 'px';
@@ -5240,7 +5830,9 @@ class UnifiedHandler(BaseHTTPRequestHandler):
             element.setAttribute('data-end-index', endIndex);
             
             // 如果是表格编辑，需要隐藏整个表格，在表格位置显示编辑区域
-            if (isTable && (tagName === 'td' || tagName === 'th')) {{
+            // 包括 table, thead, tbody, tr, th, td
+            if (isTable && (tagName === 'table' || tagName === 'thead' || tagName === 'tbody' || 
+                           tagName === 'tr' || tagName === 'td' || tagName === 'th')) {{
                 // 找到表格的父元素（table）
                 let tableElement = element;
                 while (tableElement && tableElement.tagName.toLowerCase() !== 'table') {{
@@ -5522,7 +6114,7 @@ class UnifiedHandler(BaseHTTPRequestHandler):
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta http-equiv="Permissions-Policy" content="unload=*, geolocation=*, microphone=*, camera=*">
     <link rel="icon" href="/favicon.ico">
-    <title>登录 - 文件管理系统</title>
+    <title>登录 - MarkDown 文档管理平台</title>
     <style>
         * { margin: 0; padding: 0; box-sizing: border-box; }
         body {
@@ -5549,11 +6141,13 @@ class UnifiedHandler(BaseHTTPRequestHandler):
         .login-header h1 {
             color: #333;
             font-size: 28px;
-            margin-bottom: 10px;
+            margin-bottom: 0;
+            white-space: nowrap;
         }
         .login-header p {
             color: #666;
             font-size: 14px;
+            margin-top: 10px;
         }
         .form-group {
             margin-bottom: 20px;
@@ -5620,8 +6214,8 @@ class UnifiedHandler(BaseHTTPRequestHandler):
 <body>
     <div class="login-container">
         <div class="login-header">
-            <h1>🔐 文件管理系统</h1>
-            <p>请输入用户名和密码登录</p>
+            <h1>🔐 MarkDown 文档管理平台</h1>
+            <p>体验账号：test/123456</p>
         </div>
         <form id="loginForm" onsubmit="login(event)">
             <div class="form-group">
@@ -5748,7 +6342,7 @@ class UnifiedHandler(BaseHTTPRequestHandler):
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta http-equiv="Permissions-Policy" content="unload=*, geolocation=*, microphone=*, camera=*">
     <link rel="icon" href="/favicon.ico">
-    <title>欢迎 - 文件管理系统</title>
+    <title>欢迎 - MarkDown 文档管理平台</title>
     <style>
         * { margin: 0; padding: 0; box-sizing: border-box; }
         body {
@@ -5890,7 +6484,7 @@ class UnifiedHandler(BaseHTTPRequestHandler):
             </svg>
         </div>
         <h1 class="welcome-title">欢迎回来！</h1>
-        <p class="welcome-subtitle">文件管理系统</p>
+        <p class="welcome-subtitle">MarkDown 文档管理平台</p>
         
         <div class="user-info">
             <div class="user-info-item">
@@ -5914,7 +6508,7 @@ class UnifiedHandler(BaseHTTPRequestHandler):
                 <svg width="18" height="18" viewBox="0 0 18 18" fill="none" xmlns="http://www.w3.org/2000/svg">
                     <path d="M3 5h4l1 2h7v8H3V5z" stroke="currentColor" stroke-width="1.5" fill="none"/>
                 </svg>
-                进入文件管理
+                进入文档管理
             </a>
             ''' + ('<a href="/user-management" class="btn btn-secondary"><svg width="18" height="18" viewBox="0 0 18 18" fill="none" xmlns="http://www.w3.org/2000/svg"><circle cx="9" cy="5" r="3" fill="currentColor"/><circle cx="4" cy="13" r="2" fill="currentColor"/><circle cx="14" cy="13" r="2" fill="currentColor"/></svg>账号管理</a>' if is_admin else '') + '''
         </div>
@@ -5924,7 +6518,7 @@ class UnifiedHandler(BaseHTTPRequestHandler):
             <div class="features-grid">
                 <div class="feature-item">
                     <div class="feature-icon">📁</div>
-                    <div class="feature-name">文件管理</div>
+                    <div class="feature-name">文档管理</div>
                 </div>
                 <div class="feature-item">
                     <div class="feature-icon">📝</div>
@@ -5958,7 +6552,7 @@ class UnifiedHandler(BaseHTTPRequestHandler):
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta http-equiv="Permissions-Policy" content="unload=*, geolocation=*, microphone=*, camera=*">
     <link rel="icon" href="/favicon.ico">
-    <title>文件管理</title>
+    <title>MarkDown 文档管理平台</title>
     <!-- Marked.js for Markdown parsing (优先使用本地版本) -->
     <script src="/static/js/marked.min.js" onerror="this.onerror=null;this.src='https://cdn.jsdelivr.net/npm/marked@11.1.1/marked.min.js';"></script>
     <script>
@@ -6084,6 +6678,12 @@ class UnifiedHandler(BaseHTTPRequestHandler):
             display: flex;
             align-items: center;
             gap: 8px;
+            cursor: pointer;
+            transition: color 0.2s;
+            text-decoration: none;
+        }
+        .logo:hover {
+            color: #0366d6;
         }
         .search-container {
             position: relative;
@@ -7603,13 +8203,13 @@ class UnifiedHandler(BaseHTTPRequestHandler):
     <!-- 顶部导航栏 -->
     <div class="top-nav">
         <div class="top-nav-left">
-            <div class="logo">
+            <a href="/files-manager" class="logo" style="text-decoration: none;">
                 <svg class="icon" width="20" height="20" viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg">
                     <path d="M3 3h14v14H3V3zm1 1v12h12V4H4z" fill="currentColor"/>
                     <path d="M6 6h8v1H6V6zm0 3h8v1H6V9zm0 3h5v1H6v-1z" fill="currentColor"/>
                 </svg>
-                文件管理
-            </div>
+                MarkDown 文档管理平台
+            </a>
             <div class="search-container">
                 <input type="search" class="search-input" id="searchInput" placeholder="搜索文档..." autocomplete="off" data-lpignore="true" data-form-type="other" name="search" onkeyup="handleSearchKeyup(event)" onfocus="showSearchHistory()" onblur="hideSearchHistory()" oninput="handleSearchInput(event)">
                 <span class="search-icon">
@@ -7740,7 +8340,7 @@ class UnifiedHandler(BaseHTTPRequestHandler):
                 <div id="welcomeSection" class="content-section active">
                     <div style="max-width: 800px; margin: 0 auto; padding: 60px 32px; text-align: center;">
                         <div style="margin-bottom: 40px;">
-                            <h1 style="font-size: 32px; font-weight: 600; color: #24292e; margin-bottom: 12px;">欢迎使用文件管理系统</h1>
+                            <h1 style="font-size: 32px; font-weight: 600; color: #24292e; margin-bottom: 12px;">欢迎使用 MarkDown 文档管理平台</h1>
                             <p style="font-size: 16px; color: #586069; margin-bottom: 40px;">管理您的 Markdown 文档，轻松编辑和预览</p>
                         </div>
                         
@@ -8102,6 +8702,7 @@ class UnifiedHandler(BaseHTTPRequestHandler):
         let rawContent = '';
         let searchTimeout = null;
         let saveTimeout = null;  // Monaco Editor 自动保存定时器
+        let permission = 'edit';  // 文件管理页面总是允许编辑
         let previewFileData = {
             path: '',
             name: ''
@@ -9418,6 +10019,487 @@ class UnifiedHandler(BaseHTTPRequestHandler):
             return div.innerHTML;
         }
         
+        // ========== 渲染后处理相关函数（必须在 parseMarkdownWithLineNumbers 之前定义）==========
+        
+        // 查找标题位置
+        function findHeadingPosition(element, markdownLines, level) {
+            const headingText = element.textContent.trim();
+            const headingPattern = new RegExp(`^#{${level}\\s+(.+)$`);
+            
+            for (let i = 0; i < markdownLines.length; i++) {
+                const line = markdownLines[i].trim();
+                const match = line.match(headingPattern);
+                if (match) {
+                    const markdownText = match[1].trim();
+                    // 去除 markdown 格式后比较
+                    const normalizedMarkdown = markdownText.replace(/\\*\\*([^*]+)\\*\\*/g, '$1')
+                                                           .replace(/\\*([^*]+)\\*/g, '$1')
+                                                           .replace(/`([^`]+)`/g, '$1')
+                                                           .replace(/\\[([^\\]]+)\\]\\([^)]+\\)/g, '$1');
+                    const normalizedElement = headingText.replace(/\\s+/g, ' ').trim();
+                    
+                    if (normalizedMarkdown === normalizedElement || 
+                        normalizedMarkdown.includes(normalizedElement) ||
+                        normalizedElement.includes(normalizedMarkdown)) {
+                        return { start: i, end: i };
+                    }
+                }
+            }
+            return null;
+        }
+        
+        // 查找段落位置
+        function findParagraphPosition(element, markdownLines, paragraphIndex) {
+            const paragraphText = element.textContent.trim();
+            if (!paragraphText) return null;
+            
+            // 查找非空行，且不是标题、列表、代码块等
+            let foundCount = 0;
+            for (let i = 0; i < markdownLines.length; i++) {
+                const line = markdownLines[i].trim();
+                
+                // 跳过空行、标题、列表、代码块等
+                if (!line || 
+                    line.startsWith('#') || 
+                    line.startsWith('- ') || 
+                    line.startsWith('* ') || 
+                    line.startsWith('+ ') || 
+                    /^\\d+\\.\\s+/.test(line) ||
+                    line.startsWith('>') ||
+                    line.startsWith('```') ||
+                    line.includes('|')) {
+                    continue;
+                }
+                
+                // 检查是否匹配
+                const normalizedLine = line.replace(/\\*\\*([^*]+)\\*\\*/g, '$1')
+                                           .replace(/\\*([^*]+)\\*/g, '$1')
+                                           .replace(/`([^`]+)`/g, '$1')
+                                           .replace(/\\[([^\\]]+)\\]\\([^)]+\\)/g, '$1')
+                                           .trim();
+                const normalizedElement = paragraphText.replace(/\\s+/g, ' ').trim();
+                
+                if (normalizedLine === normalizedElement || 
+                    normalizedLine.includes(normalizedElement.substring(0, 20)) ||
+                    normalizedElement.includes(normalizedLine.substring(0, 20))) {
+                    if (foundCount === paragraphIndex) {
+                        return { start: i, end: i };
+                    }
+                    foundCount++;
+                }
+            }
+            return null;
+        }
+        
+        // 查找列表位置（渲染后处理版本，改进匹配逻辑）
+        function findListPositionPostRender(element, markdownLines, isOrdered) {
+            const firstLi = element.querySelector('li');
+            if (!firstLi) return null;
+            
+            // 获取第一个列表项的文本（去除所有格式）
+            const firstLiText = firstLi.textContent.trim();
+            if (!firstLiText) return null;
+            
+            // 获取所有列表项的文本（用于更准确的匹配）
+            const allListItems = Array.from(element.querySelectorAll('li')).map(li => li.textContent.trim());
+            
+            // 查找第一个列表项
+            for (let i = 0; i < markdownLines.length; i++) {
+                const line = markdownLines[i].trim();
+                const listPattern = isOrdered ? /^(\\d+)\\.\\s+(.+)$/ : /^[-*+]\\s+(.+)$/;
+                const match = line.match(listPattern);
+                
+                if (match) {
+                    // 对于有序列表：match[1] 是数字，match[2] 是文本
+                    // 对于无序列表：match[1] 是文本
+                    const listItemText = isOrdered ? match[2] : match[1];
+                    if (!listItemText) continue;
+                    
+                    // 规范化文本（去除 markdown 格式）
+                    const normalizedListItem = listItemText.trim()
+                        .replace(/\\*\\*([^*]+)\\*\\*/g, '$1')
+                        .replace(/\\*([^*]+)\\*/g, '$1')
+                        .replace(/`([^`]+)`/g, '$1')
+                        .replace(/\\[([^\\]]+)\\]\\([^)]+\\)/g, '$1')
+                        .replace(/\\s+/g, ' ');
+                    const normalizedFirstLi = firstLiText.replace(/\\s+/g, ' ').trim();
+                    
+                    // 更宽松的匹配：检查前20个字符是否匹配，或者检查是否包含关键文本
+                    const matchLength = Math.min(20, Math.min(normalizedListItem.length, normalizedFirstLi.length));
+                    if (matchLength > 0 && (
+                        normalizedListItem.substring(0, matchLength) === normalizedFirstLi.substring(0, matchLength) ||
+                        normalizedListItem.includes(normalizedFirstLi.substring(0, Math.min(15, normalizedFirstLi.length))) ||
+                        normalizedFirstLi.includes(normalizedListItem.substring(0, Math.min(15, normalizedListItem.length)))
+                    )) {
+                        // 找到列表开始，向后扩展找到列表结束
+                        let listStart = i;
+                        let listEnd = i;
+                        
+                        // 向前查找：可能列表前面有空行
+                        while (listStart > 0 && markdownLines[listStart - 1].trim() === '') {
+                            listStart--;
+                        }
+                        
+                        // 向后查找：找到所有列表行
+                        while (listEnd < markdownLines.length - 1) {
+                            const nextLine = markdownLines[listEnd + 1];
+                            const nextLineTrimmed = nextLine.trim();
+                            
+                            const isNextListLine = isOrdered ? /^\\d+\\.\\s+/.test(nextLineTrimmed) :
+                                                             /^[-*+]\\s+/.test(nextLineTrimmed);
+                            const isIndented = nextLineTrimmed === '' || 
+                                              nextLine.startsWith('  ') || 
+                                              nextLine.startsWith('\\t');
+                            
+                            if (isNextListLine || isIndented) {
+                                listEnd++;
+                            } else {
+                                break;
+                            }
+                        }
+                        
+                        // 验证：检查找到的列表区域是否包含多个列表项（提高准确性）
+                        const listContent = markdownLines.slice(listStart, listEnd + 1).join('\\n');
+                        let listItemCount = 0;
+                        for (let j = listStart; j <= listEnd; j++) {
+                            const line = markdownLines[j].trim();
+                            if ((isOrdered && /^\\d+\\.\\s+/.test(line)) || (!isOrdered && /^[-*+]\\s+/.test(line))) {
+                                listItemCount++;
+                            }
+                        }
+                        
+                        // 如果找到的列表项数量与 DOM 中的列表项数量匹配（或接近），认为匹配成功
+                        if (listItemCount >= Math.min(allListItems.length, 2)) {
+                            return { start: listStart, end: listEnd };
+                        }
+                    }
+                }
+            }
+            
+            // 如果精确匹配失败，尝试更宽松的匹配：只匹配第一个列表项的前10个字符
+            if (firstLiText.length > 10) {
+                const searchText = firstLiText.substring(0, 10);
+                for (let i = 0; i < markdownLines.length; i++) {
+                    const line = markdownLines[i].trim();
+                    const listPattern = isOrdered ? /^\\d+\\.\\s+(.+)$/ : /^[-*+]\\s+(.+)$/;
+                    const match = line.match(listPattern);
+                    
+                    if (match) {
+                        const listItemText = isOrdered ? match[2] : match[1];
+                        if (listItemText && listItemText.includes(searchText)) {
+                            let listStart = i;
+                            let listEnd = i;
+                            
+                            while (listEnd < markdownLines.length - 1) {
+                                const nextLine = markdownLines[listEnd + 1].trim();
+                                const isNextListLine = isOrdered ? /^\\d+\\.\\s+/.test(nextLine) :
+                                                             /^[-*+]\\s+/.test(nextLine);
+                                if (isNextListLine || nextLine === '') {
+                                    listEnd++;
+                                } else {
+                                    break;
+                                }
+                            }
+                            
+                            return { start: listStart, end: listEnd };
+                        }
+                    }
+                }
+            }
+            
+            return null;
+        }
+        
+        // 查找表格位置（渲染后处理版本，改进匹配逻辑）
+        function findTablePositionPostRender(element, markdownLines) {
+            // 获取表格的所有单元格文本
+            const allCells = element.querySelectorAll('th, td');
+            if (allCells.length === 0) return null;
+            
+            // 提取所有单元格的文本（去除空白和换行）
+            const cellTexts = Array.from(allCells).map(cell => {
+                return cell.textContent.trim().replace(/\\s+/g, ' ');
+            }).filter(text => text.length > 0);
+            
+            if (cellTexts.length === 0) return null;
+            
+            // 使用前几个单元格的文本进行匹配（更可靠）
+            const searchTexts = cellTexts.slice(0, Math.min(3, cellTexts.length));
+            
+            // 查找包含 | 的行
+            for (let i = 0; i < markdownLines.length; i++) {
+                const line = markdownLines[i].trim();
+                if (!line.includes('|')) continue;
+                
+                // 检查这一行是否包含表格的单元格文本
+                let matches = false;
+                for (const searchText of searchTexts) {
+                    if (searchText.length > 0 && line.includes(searchText.substring(0, Math.min(15, searchText.length)))) {
+                        matches = true;
+                        break;
+                    }
+                }
+                
+                if (matches) {
+                    // 找到表格开始，向后扩展找到表格结束
+                    let tableStart = i;
+                    let tableEnd = i;
+                    
+                    // 向前查找空行（最多向前3行）
+                    let forwardCount = 0;
+                    while (tableStart > 0 && forwardCount < 3 && markdownLines[tableStart - 1].trim() === '') {
+                        tableStart--;
+                        forwardCount++;
+                    }
+                    
+                    // 向后查找所有表格行（包括分隔行和空行）
+                    while (tableEnd < markdownLines.length - 1) {
+                        const nextLine = markdownLines[tableEnd + 1];
+                        const nextLineTrimmed = nextLine.trim();
+                        
+                        // 如果是表格行（包含 |）或者是空行，继续
+                        if (nextLineTrimmed.includes('|') || nextLineTrimmed === '') {
+                            tableEnd++;
+                        } else {
+                            // 如果下一行不是表格行，检查是否是表格内的空行（最多允许1个空行）
+                            if (tableEnd + 2 < markdownLines.length) {
+                                const nextNextLine = markdownLines[tableEnd + 2].trim();
+                                if (nextNextLine.includes('|')) {
+                                    tableEnd++;
+                                } else {
+                                    break;
+                                }
+                            } else {
+                                break;
+                            }
+                        }
+                    }
+                    
+                    // 验证：检查找到的表格区域是否真的包含我们查找的文本
+                    const tableContent = markdownLines.slice(tableStart, tableEnd + 1).join('\\n');
+                    let foundMatch = false;
+                    for (const searchText of searchTexts) {
+                        if (tableContent.includes(searchText.substring(0, Math.min(10, searchText.length)))) {
+                            foundMatch = true;
+                            break;
+                        }
+                    }
+                    
+                    if (foundMatch) {
+                        return { start: tableStart, end: tableEnd };
+                    }
+                }
+            }
+            
+            // 如果精确匹配失败，尝试更宽松的匹配
+            // 只使用第一个单元格的文本
+            if (cellTexts.length > 0) {
+                const firstCellText = cellTexts[0];
+                for (let i = 0; i < markdownLines.length; i++) {
+                    const line = markdownLines[i].trim();
+                    if (line.includes('|') && firstCellText.length > 0 && line.includes(firstCellText.substring(0, Math.min(10, firstCellText.length)))) {
+                        let tableStart = i;
+                        let tableEnd = i;
+                        
+                        // 向后查找所有表格行
+                        while (tableEnd < markdownLines.length - 1) {
+                            const nextLine = markdownLines[tableEnd + 1].trim();
+                            if (nextLine.includes('|') || nextLine === '') {
+                                tableEnd++;
+                            } else {
+                                break;
+                            }
+                        }
+                        
+                        return { start: tableStart, end: tableEnd };
+                    }
+                }
+            }
+            
+            return null;
+        }
+        
+        // 查找代码块位置（渲染后处理版本）
+        function findCodePositionPostRender(element, markdownLines) {
+            const codeText = element.textContent.trim();
+            if (!codeText) return null;
+            
+            for (let i = 0; i < markdownLines.length; i++) {
+                if (markdownLines[i].includes('```')) {
+                    let codeStart = i;
+                    let codeEnd = i;
+                    
+                    // 查找代码块结束
+                    for (let j = i + 1; j < markdownLines.length; j++) {
+                        if (markdownLines[j].includes('```')) {
+                            codeEnd = j;
+                            break;
+                        }
+                    }
+                    
+                    // 检查代码块内容是否匹配
+                    const codeBlockContent = markdownLines.slice(codeStart, codeEnd + 1).join('\\n');
+                    if (codeBlockContent.includes(codeText.substring(0, 50))) {
+                        return { start: codeStart, end: codeEnd };
+                    }
+                }
+            }
+            return null;
+        }
+        
+        // 查找引用位置（渲染后处理版本）
+        function findBlockquotePositionPostRender(element, markdownLines) {
+            const quoteText = element.textContent.trim();
+            if (!quoteText) return null;
+            
+            for (let i = 0; i < markdownLines.length; i++) {
+                const line = markdownLines[i].trim();
+                if (line.startsWith('>')) {
+                    const quoteContent = line.substring(1).trim();
+                    if (quoteContent.includes(quoteText.substring(0, 20))) {
+                        let quoteStart = i;
+                        let quoteEnd = i;
+                        
+                        // 向后扩展找到引用结束
+                        while (quoteEnd < markdownLines.length - 1) {
+                            const nextLine = markdownLines[quoteEnd + 1].trim();
+                            if (nextLine.startsWith('>') || (nextLine === '' && quoteEnd + 2 < markdownLines.length)) {
+                                quoteEnd++;
+                            } else {
+                                break;
+                            }
+                        }
+                        
+                        return { start: quoteStart, end: quoteEnd };
+                    }
+                }
+            }
+            return null;
+        }
+        
+        // 查找列表项位置（渲染后处理版本）
+        function findListItemPositionPostRender(element, markdownLines) {
+            const liText = element.textContent.trim();
+            if (!liText) return null;
+            
+            for (let i = 0; i < markdownLines.length; i++) {
+                const line = markdownLines[i].trim();
+                const listPattern = /^[-*+]\\s+(.+)$|^(\\d+)\\.\\s+(.+)$/;
+                const match = line.match(listPattern);
+                
+                if (match) {
+                    const listItemText = match[1] || match[3];
+                    const normalizedListItem = listItemText.trim()
+                        .replace(/\\*\\*([^*]+)\\*\\*/g, '$1')
+                        .replace(/\\*([^*]+)\\*/g, '$1')
+                        .replace(/`([^`]+)`/g, '$1')
+                        .replace(/\\[([^\\]]+)\\]\\([^)]+\\)/g, '$1');
+                    const normalizedLi = liText.replace(/\\s+/g, ' ').trim();
+                    
+                    if (normalizedListItem.includes(normalizedLi.substring(0, 20)) ||
+                        normalizedLi.includes(normalizedListItem.substring(0, 20))) {
+                        return { start: i, end: i };
+                    }
+                }
+            }
+            return null;
+        }
+        
+        // 通用查找（用于其他元素）
+        function findGenericPositionPostRender(element, markdownLines) {
+            const elementText = element.textContent.trim();
+            if (!elementText) return null;
+            
+            for (let i = 0; i < markdownLines.length; i++) {
+                const line = markdownLines[i].trim();
+                if (line && line.includes(elementText.substring(0, 30))) {
+                    return { start: i, end: i };
+                }
+            }
+            return null;
+        }
+        
+        // 查找元素在 markdown 中的位置（根据元素类型使用不同策略）
+        function findElementPositionInMarkdown(element, markdownLines, tagName, elementIndex) {
+            const elementText = element.textContent.trim();
+            if (!elementText) return null;
+            
+            // 根据元素类型使用不同的匹配策略
+            switch (tagName) {
+                case 'h1':
+                case 'h2':
+                case 'h3':
+                case 'h4':
+                case 'h5':
+                case 'h6':
+                    return findHeadingPosition(element, markdownLines, parseInt(tagName.charAt(1)));
+                    
+                case 'p':
+                    return findParagraphPosition(element, markdownLines, elementIndex);
+                    
+                case 'ul':
+                case 'ol':
+                    return findListPositionPostRender(element, markdownLines, tagName === 'ol');
+                    
+                case 'li':
+                    return findListItemPositionPostRender(element, markdownLines);
+                    
+                case 'table':
+                    return findTablePositionPostRender(element, markdownLines);
+                    
+                case 'blockquote':
+                    return findBlockquotePositionPostRender(element, markdownLines);
+                    
+                case 'pre':
+                case 'code':
+                    return findCodePositionPostRender(element, markdownLines);
+                    
+                default:
+                    return findGenericPositionPostRender(element, markdownLines);
+            }
+        }
+        
+        // 核心函数：为 DOM 元素添加行号（渲染后处理）
+        function markElementsWithLineNumbers(container, markdownContent, frontMatterOffset) {
+            try {
+                const markdownLines = markdownContent.split('\\n');
+                
+                // 定义需要标记的元素类型（优先处理表格和列表，因为它们更容易出错）
+                const elementTypes = ['table', 'ul', 'ol', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'p', 'li', 'blockquote', 'pre', 'code'];
+                
+                elementTypes.forEach(tagName => {
+                    const elements = container.querySelectorAll(tagName);
+                    elements.forEach((element, index) => {
+                        // 如果已经有行号，跳过
+                        if (element.hasAttribute('data-line-start')) return;
+                        
+                        // 通过元素内容在 markdown 中查找位置
+                        const position = findElementPositionInMarkdown(element, markdownLines, tagName, index);
+                        
+                        if (position) {
+                            element.setAttribute('data-line-start', position.start + 1 + frontMatterOffset);
+                            element.setAttribute('data-line-end', position.end + 1 + frontMatterOffset);
+                            element.setAttribute('data-line-method', 'post-render');
+                        } else {
+                            // 如果找不到位置，记录警告（用于调试）
+                            if (tagName === 'table' || tagName === 'ul' || tagName === 'ol') {
+                                console.warn(`[markElementsWithLineNumbers] 无法定位 ${tagName} 元素位置:`, {
+                                    tag: tagName,
+                                    text: element.textContent.substring(0, 50),
+                                    index: index
+                                });
+                            }
+                        }
+                    });
+                });
+            } catch (error) {
+                console.error('[markElementsWithLineNumbers] 错误:', error);
+                // 不抛出错误，让调用者处理
+            }
+        }
+        
+        // ========== 渲染后处理相关函数定义结束 ==========
+        
         function parseMarkdownWithLineNumbers(markdownContent, frontMatterOffset = 0) {
             if (typeof marked === 'undefined') {
                 console.error('marked.js is not loaded');
@@ -9425,247 +10507,45 @@ class UnifiedHandler(BaseHTTPRequestHandler):
             }
             
             try {
+                // 重置标题 ID 跟踪器（用于 generateTOC，如果存在）
+                if (!window._headingIds) window._headingIds = new Map();
+                window._headingIds.clear();
+                
                 // 预处理：将 wiki-style 链接 [[文本]] 转换为 markdown 链接格式
-                // 这样 marked.js 可以正确识别并渲染为链接
                 markdownContent = markdownContent.replace(/\[\[([^\]]+)\]\]/g, function(match, linkText) {
-                    // 将 [[文本]] 转换为 [文本](#文本) 格式
                     const normalizedText = linkText.trim().toLowerCase().replace(/\s+/g, '-');
                     return `[${linkText}](#${normalizedText})`;
                 });
                 
-                // 使用 marked.lexer 获取 tokens（包含行号信息）
-                const tokens = marked.lexer(markdownContent);
-            
-            // 创建自定义 renderer
-            const renderer = new marked.Renderer();
-            // 使用 Map 来跟踪每个 token 类型的使用次数
-            const tokenCounters = new Map();
-            
-            // 保存原始 renderer 方法
-            const originalHeading = renderer.heading.bind(renderer);
-            const originalParagraph = renderer.paragraph.bind(renderer);
-            const originalList = renderer.list.bind(renderer);
-            const originalListItem = renderer.listitem.bind(renderer);
-            const originalBlockquote = renderer.blockquote.bind(renderer);
-            const originalCode = renderer.code.bind(renderer);
-            const originalTable = renderer.table.bind(renderer);
-            const originalTableRow = renderer.tablerow.bind(renderer);
-            const originalTableCell = renderer.tablecell.bind(renderer);
-            
-            // 自定义 heading renderer
-            renderer.heading = function(text, level) {
-                const counter = (tokenCounters.get('heading') || 0);
-                tokenCounters.set('heading', counter + 1);
+                // 创建自定义 renderer（只用于标题 ID 生成，保持与 generateTOC 一致）
+                const renderer = new marked.Renderer();
+                const originalHeading = renderer.heading.bind(renderer);
                 
-                // 查找对应的 heading token
-                let foundCount = 0;
-                for (let i = 0; i < tokens.length; i++) {
-                    if (tokens[i].type === 'heading' && tokens[i].depth === level) {
-                        if (foundCount === counter) {
-                            const token = tokens[i];
-                            if (token.position) {
-                                // marked 的行号从 0 开始，需要 +1，并加上 front matter 偏移
-                                const startLine = token.position.start.line + 1 + frontMatterOffset;
-                                const endLine = token.position.end.line + 1 + frontMatterOffset;
-                                
-                                // 从 HTML 文本中提取纯文本，确保 ID 生成与 textContent 一致
-                                const tempDiv = document.createElement('div');
-                                tempDiv.innerHTML = text;
-                                const plainText = tempDiv.textContent || tempDiv.innerText || '';
-                                
-                                // 生成 ID：与 generateTOC 中的逻辑完全一致
-                                let id = plainText.trim().toLowerCase().replace(/[^\w\u4e00-\u9fa5]+/g, '-');
-                                // 移除首尾的连字符
-                                id = id.replace(/^-+|-+$/g, '');
-                                
-                                // 确保 ID 唯一（如果已存在，添加序号）
-                                let uniqueId = id;
-                                let counter = 0;
-                                // 注意：这里不能直接使用 document.getElementById，因为元素还没插入 DOM
-                                // 我们使用一个临时 Map 来跟踪已使用的 ID
-                                if (!window._headingIds) window._headingIds = new Map();
-                                while (window._headingIds.has(uniqueId)) {
-                                    uniqueId = id + '-' + counter;
-                                    counter++;
-                                }
-                                window._headingIds.set(uniqueId, true);
-                                
-                                return `<h${level} id="${uniqueId}" data-line-start="${startLine}" data-line-end="${endLine}" data-line-method="parsed">${text}</h${level}>`;
-                            }
-                            break;
-                        }
-                        foundCount++;
+                // 只自定义 heading renderer（用于生成 ID，不影响其他功能）
+                renderer.heading = function(text, level) {
+                    // 从 HTML 文本中提取纯文本
+                    const tempDiv = document.createElement('div');
+                    tempDiv.innerHTML = text;
+                    const plainText = tempDiv.textContent || tempDiv.innerText || '';
+                    
+                    // 生成 ID：与 generateTOC 中的逻辑完全一致
+                    let id = plainText.trim().toLowerCase().replace(/[^\w\u4e00-\u9fa5]+/g, '-');
+                    id = id.replace(/^-+|-+$/g, '');
+                    
+                    // 确保 ID 唯一
+                    let uniqueId = id;
+                    let idCounter = 0;
+                    if (!window._headingIds) window._headingIds = new Map();
+                    while (window._headingIds.has(uniqueId)) {
+                        uniqueId = id + '-' + idCounter;
+                        idCounter++;
                     }
-                }
-                return originalHeading(text, level);
-            };
-            
-            // 自定义 paragraph renderer
-            renderer.paragraph = function(text) {
-                const counter = (tokenCounters.get('paragraph') || 0);
-                tokenCounters.set('paragraph', counter + 1);
+                    window._headingIds.set(uniqueId, true);
+                    
+                    return `<h${level} id="${uniqueId}">${text}</h${level}>`;
+                };
                 
-                let foundCount = 0;
-                for (let i = 0; i < tokens.length; i++) {
-                    if (tokens[i].type === 'paragraph') {
-                        if (foundCount === counter) {
-                            const token = tokens[i];
-                            if (token.position) {
-                                const startLine = token.position.start.line + 1 + frontMatterOffset;
-                                const endLine = token.position.end.line + 1 + frontMatterOffset;
-                                return `<p data-line-start="${startLine}" data-line-end="${endLine}" data-line-method="parsed">${text}</p>`;
-                            }
-                            break;
-                        }
-                        foundCount++;
-                    }
-                }
-                return originalParagraph(text);
-            };
-            
-            // 自定义 list renderer
-            renderer.list = function(body, ordered, start) {
-                const listType = ordered ? 'ordered_list' : 'list';
-                const counter = (tokenCounters.get(listType) || 0);
-                tokenCounters.set(listType, counter + 1);
-                
-                let foundCount = 0;
-                for (let i = 0; i < tokens.length; i++) {
-                    if (tokens[i].type === listType) {
-                        if (foundCount === counter) {
-                            const token = tokens[i];
-                            if (token.position) {
-                                const startLine = token.position.start.line + 1 + frontMatterOffset;
-                                const endLine = token.position.end.line + 1 + frontMatterOffset;
-                                const tag = ordered ? 'ol' : 'ul';
-                                return `<${tag} data-line-start="${startLine}" data-line-end="${endLine}" data-line-method="parsed">${body}</${tag}>`;
-                            }
-                            break;
-                        }
-                        foundCount++;
-                    }
-                }
-                return originalList(body, ordered, start);
-            };
-            
-            // 自定义 list item renderer
-            renderer.listitem = function(text, task, checked) {
-                const counter = (tokenCounters.get('list_item') || 0);
-                tokenCounters.set('list_item', counter + 1);
-                
-                let foundCount = 0;
-                for (let i = 0; i < tokens.length; i++) {
-                    if (tokens[i].type === 'list_item') {
-                        if (foundCount === counter) {
-                            const token = tokens[i];
-                            if (token.position) {
-                                const startLine = token.position.start.line + 1 + frontMatterOffset;
-                                const endLine = token.position.end.line + 1 + frontMatterOffset;
-                                let html = `<li data-line-start="${startLine}" data-line-end="${endLine}" data-line-method="parsed">`;
-                                if (task) {
-                                    html += `<input type="checkbox" disabled ${checked ? 'checked' : ''}> `;
-                                }
-                                html += text;
-                                html += `</li>`;
-                                return html;
-                            }
-                            break;
-                        }
-                        foundCount++;
-                    }
-                }
-                return originalListItem(text, task, checked);
-            };
-            
-            // 自定义 blockquote renderer
-            renderer.blockquote = function(quote) {
-                const counter = (tokenCounters.get('blockquote') || 0);
-                tokenCounters.set('blockquote', counter + 1);
-                
-                let foundCount = 0;
-                for (let i = 0; i < tokens.length; i++) {
-                    if (tokens[i].type === 'blockquote') {
-                        if (foundCount === counter) {
-                            const token = tokens[i];
-                            if (token.position) {
-                                const startLine = token.position.start.line + 1 + frontMatterOffset;
-                                const endLine = token.position.end.line + 1 + frontMatterOffset;
-                                return `<blockquote data-line-start="${startLine}" data-line-end="${endLine}" data-line-method="parsed">${quote}</blockquote>`;
-                            }
-                            break;
-                        }
-                        foundCount++;
-                    }
-                }
-                return originalBlockquote(quote);
-            };
-            
-            // 自定义 code renderer
-            renderer.code = function(code, infostring, escaped) {
-                const counter = (tokenCounters.get('code') || 0);
-                tokenCounters.set('code', counter + 1);
-                
-                let foundCount = 0;
-                for (let i = 0; i < tokens.length; i++) {
-                    if (tokens[i].type === 'code') {
-                        if (foundCount === counter) {
-                            const token = tokens[i];
-                            if (token.position) {
-                                const startLine = token.position.start.line + 1 + frontMatterOffset;
-                                const endLine = token.position.end.line + 1 + frontMatterOffset;
-                                const lang = (infostring || '').match(/\S*/)[0];
-                                const codeClass = lang ? ` class="language-${lang}"` : '';
-                                return `<pre data-line-start="${startLine}" data-line-end="${endLine}" data-line-method="parsed"><code${codeClass}>${escaped ? code : escapeHtml(code)}</code></pre>`;
-                            }
-                            break;
-                        }
-                        foundCount++;
-                    }
-                }
-                return originalCode(code, infostring, escaped);
-            };
-            
-            // 自定义 table renderer
-            renderer.table = function(header, body) {
-                const counter = (tokenCounters.get('table') || 0);
-                tokenCounters.set('table', counter + 1);
-                
-                let foundCount = 0;
-                for (let i = 0; i < tokens.length; i++) {
-                    if (tokens[i].type === 'table') {
-                        if (foundCount === counter) {
-                            const token = tokens[i];
-                            if (token.position) {
-                                const startLine = token.position.start.line + 1 + frontMatterOffset;
-                                const endLine = token.position.end.line + 1 + frontMatterOffset;
-                                return `<table data-line-start="${startLine}" data-line-end="${endLine}" data-line-method="parsed">
-                                    <thead>${header}</thead>
-                                    <tbody>${body}</tbody>
-                                </table>`;
-                            }
-                            break;
-                        }
-                        foundCount++;
-                    }
-                }
-                return originalTable(header, body);
-            };
-            
-            // 自定义 table row renderer（为每个 tr 标记行号）
-            renderer.tablerow = function(content) {
-                // 表格行的行号继承自父级 table，这里不单独标记
-                // td/th 会通过父级 tr 和 table 获取行号
-                return `<tr>${content}</tr>`;
-            };
-            
-            // 自定义 table cell renderer（td/th 使用父级 tr 的行号）
-            renderer.tablecell = function(content, flags) {
-                const tag = flags.header ? 'th' : 'td';
-                // td/th 的行号继承自父级 tr 和 table，这里不单独标记
-                return `<${tag}>${content}</${tag}>`;
-            };
-            
-                // 使用自定义 renderer 解析
+                // 使用标准 marked.parse 渲染（不添加行号）
                 marked.setOptions({
                     renderer: renderer,
                     breaks: true,
@@ -9674,11 +10554,18 @@ class UnifiedHandler(BaseHTTPRequestHandler):
                     smartLists: true
                 });
                 
-                // 使用 parser 而不是 parse，因为我们已经有了 tokens
-                return marked.parser(tokens);
+                const htmlContent = marked.parse(markdownContent);
+                
+                // 创建临时 DOM 容器进行渲染后处理
+                const tempContainer = document.createElement('div');
+                tempContainer.innerHTML = htmlContent;
+                
+                // 为所有元素添加行号（渲染后处理）
+                markElementsWithLineNumbers(tempContainer, markdownContent, frontMatterOffset);
+                
+                return tempContainer.innerHTML;
             } catch (error) {
                 console.error('Error in parseMarkdownWithLineNumbers:', error);
-                // 如果解析失败，尝试使用简单的 marked.parse
                 try {
                     return marked.parse(markdownContent);
                 } catch (parseError) {
@@ -9783,7 +10670,9 @@ class UnifiedHandler(BaseHTTPRequestHandler):
                             }
                             
                             // 为预览元素添加双击编辑功能
-                            setupInlineEditing(previewContent);
+                            if (permission === 'edit') {
+                                setupInlineEditing(previewContent);
+                            }
                             
                             // 为预览元素添加点击事件，跳转到编辑器对应位置（可选）
                             setupPreviewClickToEditor(previewContent);
@@ -10330,7 +11219,44 @@ class UnifiedHandler(BaseHTTPRequestHandler):
                 const newElement = element.cloneNode(true);
                 element.parentNode.replaceChild(newElement, element);
                 
-                // 添加双击事件
+                // 添加视觉提示
+                newElement.style.cursor = 'pointer';
+                newElement.title = '双击编辑';
+                newElement.style.transition = 'background-color 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease';
+                newElement.style.borderRadius = '3px';
+                
+                // 鼠标进入：高亮显示
+                newElement.addEventListener('mouseenter', function(e) {
+                    e.stopPropagation();
+                    // 根据元素类型设置不同的悬停效果
+                    const tagName = this.tagName.toLowerCase();
+                    if (tagName === 'table') {
+                        this.style.backgroundColor = '#f0f8ff';
+                        this.style.border = '2px solid #4a90e2';
+                        this.style.boxShadow = '0 2px 8px rgba(74, 144, 226, 0.3)';
+                    } else if (tagName === 'ul' || tagName === 'ol') {
+                        this.style.backgroundColor = '#fff9e6';
+                        this.style.border = '2px solid #ffc107';
+                        this.style.boxShadow = '0 2px 8px rgba(255, 193, 7, 0.3)';
+                    } else if (tagName === 'th' || tagName === 'td') {
+                        this.style.backgroundColor = '#e3f2fd';
+                        this.style.border = '1px solid #2196f3';
+                    } else {
+                        this.style.backgroundColor = '#f5f5f5';
+                        this.style.border = '2px dashed #999';
+                        this.style.boxShadow = '0 2px 4px rgba(0, 0, 0, 0.1)';
+                    }
+                });
+                
+                // 鼠标离开：恢复原样
+                newElement.addEventListener('mouseleave', function(e) {
+                    e.stopPropagation();
+                    this.style.backgroundColor = '';
+                    this.style.border = '';
+                    this.style.boxShadow = '';
+                });
+                
+                // 双击事件
                 newElement.addEventListener('dblclick', function(e) {
                     e.stopPropagation();
                     e.preventDefault();
@@ -10339,49 +11265,280 @@ class UnifiedHandler(BaseHTTPRequestHandler):
             });
         }
         
-        function editElementInline(element) {
-            // 直接使用解析时标记的行号（方案1：在解析时标记）
-            let startIndex = -1;
-            let endIndex = -1;
-            let lineMethod = 'unknown';
+        // 渲染后反向查找：通过元素内容在 markdown 中定位位置
+        function findMarkdownPositionByElement(element, markdownLines) {
+            const tagName = element.tagName.toLowerCase();
+            const elementText = element.textContent.trim();
             
-            // 如果当前元素没有行号标记，尝试从父元素获取（例如 td/th 从 table 获取）
-            let targetElement = element;
-            if (!targetElement.hasAttribute('data-line-start')) {
-                // 尝试从父元素获取行号
-                let parent = targetElement.parentElement;
-                while (parent && parent !== document.body) {
-                    if (parent.hasAttribute('data-line-start')) {
-                        targetElement = parent;
-                        break;
-                    }
-                    parent = parent.parentElement;
+            if (!elementText) return null;
+            
+            // 表格：智能查找表格位置
+            if (tagName === 'table') {
+                return findTablePosition(element, markdownLines);
+            }
+            
+            // 列表：智能查找列表位置
+            if (tagName === 'ul' || tagName === 'ol') {
+                return findListPosition(element, markdownLines);
+            }
+            
+            // 列表项：查找单个列表项
+            if (tagName === 'li') {
+                return findListItemPosition(element, markdownLines);
+            }
+            
+            // 表格单元格：查找表格位置（通过父表格）
+            if (tagName === 'td' || tagName === 'th') {
+                let tableElement = element;
+                while (tableElement && tableElement.tagName.toLowerCase() !== 'table') {
+                    tableElement = tableElement.parentElement;
+                }
+                if (tableElement) {
+                    return findTablePosition(tableElement, markdownLines);
                 }
             }
             
-            if (targetElement.hasAttribute('data-line-start')) {
-                // 行号已在解析时标记，直接使用
-                startIndex = parseInt(targetElement.getAttribute('data-line-start'));
-                endIndex = parseInt(targetElement.getAttribute('data-line-end'));
-                lineMethod = targetElement.getAttribute('data-line-method') || 'parsed';
-            } else {
-                // 如果没有标记（可能是动态添加的内容），尝试回退方案
-                console.error('Element has no line number attribute:', element, targetElement);
-                showStatus('无法定位内容位置，请刷新页面后重试', 'error');
+            // 其他元素：简单文本匹配
+            for (let i = 0; i < markdownLines.length; i++) {
+                const line = markdownLines[i].trim();
+                if (line && (line.includes(elementText.substring(0, 30)) || elementText.includes(line))) {
+                    return { start: i, end: i };
+                }
+            }
+            
+            return null;
+        }
+        
+        // 查找表格在 markdown 中的位置
+        function findTablePosition(tableElement, markdownLines) {
+            // 获取表格的所有文本内容（用于验证）
+            const tableText = tableElement.textContent.trim();
+            const tableRows = tableElement.querySelectorAll('tr');
+            
+            if (tableRows.length === 0) return null;
+            
+            // 获取表头文本（用于更精确的匹配）
+            const headerRow = tableElement.querySelector('thead tr');
+            const headerText = headerRow ? headerRow.textContent.trim() : '';
+            
+            // 获取第一行数据文本
+            const firstDataRow = tableElement.querySelector('tbody tr');
+            const firstDataText = firstDataRow ? firstDataRow.textContent.trim() : '';
+            
+            // 查找包含 | 的行
+            for (let i = 0; i < markdownLines.length; i++) {
+                const line = markdownLines[i].trim();
+                if (!line.includes('|')) continue;
+                
+                // 验证：检查这一行是否包含表头或第一行数据的内容
+                const lineMatches = (headerText && line.includes(headerText.substring(0, 20))) ||
+                                   (firstDataText && line.includes(firstDataText.substring(0, 20))) ||
+                                   (tableText && line.includes(tableText.substring(0, 30)));
+                
+                if (lineMatches) {
+                    // 找到表格开始，向后扩展找到表格结束
+                    let tableStart = i;
+                    let tableEnd = i;
+                    
+                    // 向前查找：可能表格前面有空行
+                    while (tableStart > 0 && markdownLines[tableStart - 1].trim() === '') {
+                        tableStart--;
+                    }
+                    
+                    // 向后查找：找到所有表格行（包括空行分隔）
+                    while (tableEnd < markdownLines.length - 1) {
+                        const nextLine = markdownLines[tableEnd + 1].trim();
+                        // 如果下一行包含 | 或者是空行，继续扩展
+                        if (nextLine.includes('|') || nextLine === '') {
+                            tableEnd++;
+                        } else {
+                            break;
+                        }
+                    }
+                    
+                    // 验证：提取表格内容并检查是否匹配
+                    const tableContent = markdownLines.slice(tableStart, tableEnd + 1).join('\\n');
+                    if (tableContent.includes(headerText.substring(0, 15)) || 
+                        tableContent.includes(firstDataText.substring(0, 15)) ||
+                        tableContent.includes(tableText.substring(0, 30))) {
+                        return { start: tableStart, end: tableEnd };
+                    }
+                }
+            }
+            
+            return null;
+        }
+        
+        // 查找列表在 markdown 中的位置
+        function findListPosition(listElement, markdownLines) {
+            // 获取第一个列表项
+            const firstLi = listElement.querySelector('li');
+            if (!firstLi) return null;
+            
+            const firstLiText = firstLi.textContent.trim();
+            if (!firstLiText) return null;
+            
+            // 获取所有列表项的文本（用于验证）
+            const allListItems = Array.from(listElement.querySelectorAll('li')).map(li => li.textContent.trim());
+            
+            // 查找以列表标记开头的行
+            for (let i = 0; i < markdownLines.length; i++) {
+                const line = markdownLines[i].trim();
+                const isListLine = line.startsWith('- ') || line.startsWith('* ') || line.startsWith('+ ') || /^\d+\.\s+/.test(line);
+                
+                if (isListLine) {
+                    // 检查这一行是否包含第一个列表项的内容
+                    const lineMatches = line.includes(firstLiText.substring(0, 20)) || 
+                                       firstLiText.includes(line.replace(/^[-*+]\s+|^\d+\.\s+/, '').substring(0, 20));
+                    
+                    if (lineMatches) {
+                        // 找到列表开始，向后扩展找到列表结束
+                        let listStart = i;
+                        let listEnd = i;
+                        
+                        // 向后查找：找到所有列表项（包括缩进的子项）
+                        while (listEnd < markdownLines.length - 1) {
+                            const nextLine = markdownLines[listEnd + 1];
+                            const nextLineTrimmed = nextLine.trim();
+                            
+                            // 如果下一行是列表项、空行、或者是缩进的内容，继续扩展
+                            const isNextListLine = nextLineTrimmed.startsWith('- ') || 
+                                                  nextLineTrimmed.startsWith('* ') || 
+                                                  nextLineTrimmed.startsWith('+ ') || 
+                                                  /^\d+\.\s+/.test(nextLineTrimmed);
+                            const isIndented = nextLineTrimmed === '' || nextLine.startsWith('  ') || nextLine.startsWith('\\t');
+                            
+                            if (isNextListLine || isIndented) {
+                                listEnd++;
+                            } else {
+                                break;
+                            }
+                        }
+                        
+                        // 验证：检查找到的列表是否包含所有列表项
+                        const listContent = markdownLines.slice(listStart, listEnd + 1).join('\\n');
+                        let matchCount = 0;
+                        for (const itemText of allListItems.slice(0, 3)) { // 只检查前3项，避免过长
+                            if (listContent.includes(itemText.substring(0, 15))) {
+                                matchCount++;
+                            }
+                        }
+                        
+                        // 如果至少匹配了第一个列表项，认为找到了
+                        if (matchCount > 0) {
+                            return { start: listStart, end: listEnd };
+                        }
+                    }
+                }
+            }
+            
+            return null;
+        }
+        
+        // 查找单个列表项在 markdown 中的位置
+        function findListItemPosition(liElement, markdownLines) {
+            const liText = liElement.textContent.trim();
+            if (!liText) return null;
+            
+            // 查找包含该文本的列表行
+            for (let i = 0; i < markdownLines.length; i++) {
+                const line = markdownLines[i].trim();
+                const isListLine = line.startsWith('- ') || line.startsWith('* ') || line.startsWith('+ ') || /^\d+\.\s+/.test(line);
+                
+                if (isListLine) {
+                    const lineContent = line.replace(/^[-*+]\s+|^\d+\.\s+/, '').trim();
+                    if (lineContent.includes(liText.substring(0, 20)) || liText.includes(lineContent.substring(0, 20))) {
+                        return { start: i, end: i };
+                    }
+                }
+            }
+            
+            return null;
+        }
+        
+        function editElementInline(element) {
+            // 防止重复编辑
+            if (element.classList.contains('editing')) return;
+            
+            // 获取当前内容
+            const content = rawContent;
+            if (!content) {
+                showStatus('无法获取文件内容', 'error');
+                return;
+            }
+            
+            const markdownLines = content.split('\\n');
+            let startIndex = -1;
+            let endIndex = -1;
+            let targetElement = element;
+            
+            // 策略1：从当前元素获取行号
+            if (element.hasAttribute('data-line-start')) {
+                startIndex = parseInt(element.getAttribute('data-line-start'));
+                endIndex = parseInt(element.getAttribute('data-line-end'));
+                targetElement = element;
+            }
+            // 策略2：从父元素获取行号（增加深度限制到10层，并优化查找逻辑）
+            else {
+                let parent = element.parentElement;
+                let depth = 0;
+                const maxDepth = 10; // 增加到10层
+                
+                // 优先查找 ul, ol, table 等块级元素
+                const blockElements = ['ul', 'ol', 'table', 'blockquote', 'pre'];
+                while (parent && parent !== document.body && depth < maxDepth) {
+                    const tagName = parent.tagName.toLowerCase();
+                    
+                    // 如果是块级元素，优先检查
+                    if (blockElements.includes(tagName) && parent.hasAttribute('data-line-start')) {
+                        targetElement = parent;
+                        startIndex = parseInt(parent.getAttribute('data-line-start'));
+                        endIndex = parseInt(parent.getAttribute('data-line-end'));
+                        break;
+                    }
+                    
+                    // 其他元素也检查
+                    if (parent.hasAttribute('data-line-start')) {
+                        targetElement = parent;
+                        startIndex = parseInt(parent.getAttribute('data-line-start'));
+                        endIndex = parseInt(parent.getAttribute('data-line-end'));
+                        break;
+                    }
+                    
+                    parent = parent.parentElement;
+                    depth++;
+                }
+            }
+            
+            // 策略3：渲染后反向查找（智能文本匹配）
+            if (startIndex < 0) {
+                const position = findMarkdownPositionByElement(element, markdownLines);
+                if (position) {
+                    startIndex = position.start;
+                    endIndex = position.end;
+                }
+            }
+            
+            // 如果仍然无法定位，显示错误
+            if (startIndex < 0) {
+                console.error('无法定位内容位置:', {
+                    tag: element.tagName,
+                    text: element.textContent.substring(0, 30),
+                    hasDataLineStart: element.hasAttribute('data-line-start'),
+                    parentHasDataLineStart: element.parentElement ? element.parentElement.hasAttribute('data-line-start') : false
+                });
+                showStatus('无法定位内容位置，请使用 Markdown 模式编辑', 'error');
                 return;
             }
             
             // 获取front matter信息
-            const frontMatterInfo = getFrontMatterInfo(rawContent);
+            const frontMatterInfo = getFrontMatterInfo(content);
             
             // 确保不会编辑front matter部分
-            if (startIndex >= 0 && startIndex <= frontMatterInfo.end) {
+            if (startIndex <= frontMatterInfo.end) {
                 showStatus('无法编辑front matter部分，请使用markdown模式编辑', 'error');
                 return;
             }
-            
-            // 使用当前的rawContent重新构建markdownLines
-            const markdownLines = rawContent.split('\\n');
             
             // 验证索引有效性
             if (startIndex < 0 || startIndex >= markdownLines.length) {
@@ -10389,151 +11546,54 @@ class UnifiedHandler(BaseHTTPRequestHandler):
                 return;
             }
             
-            // 获取元素的文本内容和标签类型（用于区块检测）
-            const htmlText = element.textContent.trim();
+            // 智能区块检测（精简版）
             const tagName = element.tagName.toLowerCase();
-            
-            // 智能检测：判断是否需要区块编辑
             let finalStartIndex = startIndex;
             let finalEndIndex = endIndex;
             
-            // 检测是否需要扩展为区块编辑
-            function shouldExpandToBlock(lineIndex, elementType) {
-                if (lineIndex < 0 || lineIndex >= markdownLines.length) return false;
-                
-                const currentLine = markdownLines[lineIndex].trim();
-                if (!currentLine) return false;
-                
-                const isList = /^[\\-*]\\s+|^\\d+\\.\\s+/.test(currentLine);
-                const isBlockquote = currentLine.startsWith('>');
-                const isCodeBlock = currentLine.includes('```');
-                const isTableRow = currentLine.includes('|');
-                const isHeading = /^#+\\s+/.test(currentLine);
-                
-                if (isList && elementType !== 'ul' && elementType !== 'ol') {
-                    let hasContextList = false;
-                    if (lineIndex > 0) {
-                        const prevLine = markdownLines[lineIndex - 1].trim();
-                        if (/^[\\-*]\\s+|^\\d+\\.\\s+/.test(prevLine)) hasContextList = true;
-                    }
-                    if (lineIndex < markdownLines.length - 1) {
-                        const nextLine = markdownLines[lineIndex + 1].trim();
-                        if (/^[\\-*]\\s+|^\\d+\\.\\s+/.test(nextLine)) hasContextList = true;
-                    }
-                    return hasContextList;
+            // 表格：总是编辑整个表格
+            if (tagName === 'table' || tagName === 'td' || tagName === 'th') {
+                // 向前找到表格开始
+                while (finalStartIndex > 0 && markdownLines[finalStartIndex - 1].includes('|')) {
+                    finalStartIndex--;
                 }
-                
-                if (isBlockquote) {
-                    let hasContextQuote = false;
-                    if (lineIndex > 0) {
-                        const prevLine = markdownLines[lineIndex - 1].trim();
-                        if (prevLine.startsWith('>')) hasContextQuote = true;
-                    }
-                    if (lineIndex < markdownLines.length - 1) {
-                        const nextLine = markdownLines[lineIndex + 1].trim();
-                        if (nextLine.startsWith('>')) hasContextQuote = true;
-                    }
-                    return hasContextQuote;
-                }
-                
-                if (isTableRow) {
-                    // 表格：总是返回true，强制区块编辑，覆盖整个表格
-                    // 表格通常包含表头、分隔行和多个数据行，需要整体编辑
-                    return true;
-                }
-                
-                if (!isHeading && !isList && !isBlockquote && !isCodeBlock && !isTableRow) {
-                    let hasContextParagraph = false;
-                    if (lineIndex > 0) {
-                        const prevLine = markdownLines[lineIndex - 1].trim();
-                        if (prevLine && !/^[#*>\\-\\d+\\.\\s]/.test(prevLine)) hasContextParagraph = true;
-                    }
-                    if (lineIndex < markdownLines.length - 1) {
-                        const nextLine = markdownLines[lineIndex + 1].trim();
-                        if (nextLine && !/^[#*>\\-\\d+\\.\\s]/.test(nextLine)) hasContextParagraph = true;
-                    }
-                    return hasContextParagraph;
-                }
-                
-                return false;
-            }
-            
-            // 如果需要区块编辑，扩展范围
-            if (shouldExpandToBlock(startIndex, tagName)) {
-                while (finalStartIndex > 0) {
-                    const prevLine = markdownLines[finalStartIndex - 1].trim();
-                    const currentLine = markdownLines[finalStartIndex].trim();
-                    
-                    const currentIsList = /^[\\-*]\\s+|^\\d+\\.\\s+/.test(currentLine);
-                    const currentIsBlockquote = currentLine.startsWith('>');
-                    const currentIsTable = currentLine.includes('|');
-                    const currentIsParagraph = !/^[#*>\\-\\d+\\.\\s]/.test(currentLine) && currentLine;
-                    
-                    let shouldContinue = false;
-                    if (currentIsList && /^[\\-*]\\s+|^\\d+\\.\\s+/.test(prevLine)) shouldContinue = true;
-                    else if (currentIsBlockquote && prevLine.startsWith('>')) shouldContinue = true;
-                    else if (currentIsTable && prevLine.includes('|')) {{
-                        // 表格：继续扩展，包括表头、分隔行和所有数据行
-                        shouldContinue = true;
-                    }}
-                    else if (currentIsParagraph && prevLine && !/^[#*>\\-\\d+\\.\\s]/.test(prevLine)) shouldContinue = true;
-                    
-                    if (shouldContinue) {
-                        finalStartIndex--;
-                    } else {
-                        break;
-                    }
-                }
-                
-                while (finalEndIndex < markdownLines.length - 1) {
-                    const nextLine = markdownLines[finalEndIndex + 1].trim();
-                    const currentLine = markdownLines[finalEndIndex].trim();
-                    
-                    const currentIsList = /^[\\-*]\\s+|^\\d+\\.\\s+/.test(currentLine);
-                    const currentIsBlockquote = currentLine.startsWith('>');
-                    const currentIsTable = currentLine.includes('|');
-                    const currentIsParagraph = !/^[#*>\\-\\d+\\.\\s]/.test(currentLine) && currentLine;
-                    
-                    let shouldContinue = false;
-                    if (currentIsList && /^[\\-*]\\s+|^\\d+\\.\\s+/.test(nextLine)) shouldContinue = true;
-                    else if (currentIsBlockquote && nextLine.startsWith('>')) shouldContinue = true;
-                    else if (currentIsTable && nextLine.includes('|')) {
-                        // 表格：继续扩展，包括表头、分隔行和所有数据行
-                        shouldContinue = true;
-                    }
-                    else if (currentIsParagraph && nextLine && !/^[#*>\\-\\d+\\.\\s]/.test(nextLine)) shouldContinue = true;
-                    
-                    if (shouldContinue) {
-                        finalEndIndex++;
-                    } else {
-                        break;
-                    }
+                // 向后找到表格结束
+                while (finalEndIndex < markdownLines.length - 1 && markdownLines[finalEndIndex + 1].includes('|')) {
+                    finalEndIndex++;
                 }
             }
+            // 列表：编辑整个列表块
+            else if (tagName === 'li' || tagName === 'ul' || tagName === 'ol') {
+                const isListLine = (line) => /^[\\s]*[-*+]\\s+|^[\\s]*\\d+\\.\\s+/.test(line);
+                // 向前扩展
+                while (finalStartIndex > 0 && isListLine(markdownLines[finalStartIndex - 1])) {
+                    finalStartIndex--;
+                }
+                // 向后扩展
+                while (finalEndIndex < markdownLines.length - 1 && isListLine(markdownLines[finalEndIndex + 1])) {
+                    finalEndIndex++;
+                }
+            }
+            // 其他情况：单行编辑（不扩展）
             
-            // 更新索引和内容
-            startIndex = finalStartIndex;
-            endIndex = finalEndIndex;
-            
-            // 获取markdown内容（使用扩展后的范围）
+            // 获取要编辑的内容
             let markdownContent = '';
-            if (startIndex >= 0 && endIndex >= startIndex && endIndex < markdownLines.length) {
-                markdownContent = markdownLines.slice(startIndex, endIndex + 1).join('\\n');
-            } else if (startIndex >= 0 && startIndex < markdownLines.length) {
-                markdownContent = markdownLines[startIndex];
-                endIndex = startIndex;
+            if (finalStartIndex >= 0 && finalEndIndex >= finalStartIndex && finalEndIndex < markdownLines.length) {
+                markdownContent = markdownLines.slice(finalStartIndex, finalEndIndex + 1).join('\\n');
+            } else if (finalStartIndex >= 0 && finalStartIndex < markdownLines.length) {
+                markdownContent = markdownLines[finalStartIndex];
+                finalEndIndex = finalStartIndex;
             } else {
-                showStatus('无法获取内容，请切换到markdown模式编辑', 'error');
+                showStatus('无法获取内容，请切换到 Markdown 模式编辑', 'error');
                 return;
             }
             
+            // 更新索引
+            startIndex = finalStartIndex;
+            endIndex = finalEndIndex;
+            
             // 确保编辑框显示原始markdown内容（去除前后空白，但保留内部格式）
             markdownContent = markdownContent.trim();
-            
-            // 如果是估算的行号，给出提示
-            if (lineMethod === 'estimated' || lineMethod === 'realtime-estimated' || lineMethod === 'fallback') {
-                showStatus('提示：使用估算位置，编辑后请检查内容是否正确', 'info');
-            }
             
             // 创建编辑输入框（使用textarea以支持多行）
             const input = document.createElement('textarea');
@@ -11926,7 +12986,7 @@ class UnifiedHandler(BaseHTTPRequestHandler):
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta http-equiv="Permissions-Policy" content="unload=*, geolocation=*, microphone=*, camera=*">
     <link rel="icon" href="/favicon.ico">
-    <title>账号管理 - 文件管理系统</title>
+    <title>账号管理 - MarkDown 文档管理平台</title>
     <style>
         * { margin: 0; padding: 0; box-sizing: border-box; }
         body {
@@ -12160,7 +13220,7 @@ class UnifiedHandler(BaseHTTPRequestHandler):
                 <svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
                     <path d="M10 12L6 8l4-4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
                 </svg>
-                返回文件管理
+                返回文档管理
             </a>
             <h1>👥 账号管理</h1>
         </div>
@@ -12543,7 +13603,7 @@ class UnifiedHandler(BaseHTTPRequestHandler):
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta http-equiv="Permissions-Policy" content="unload=*, geolocation=*, microphone=*, camera=*">
     <link rel="icon" href="/favicon.ico">
-    <title>回收站管理 - 文件管理系统</title>
+    <title>回收站管理 - MarkDown 文档管理平台</title>
     <style>
         * { margin: 0; padding: 0; box-sizing: border-box; }
         body {
@@ -12710,7 +13770,7 @@ class UnifiedHandler(BaseHTTPRequestHandler):
                 <svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
                     <path d="M10 12L6 8l4-4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
                 </svg>
-                返回文件管理
+                返回文档管理
             </a>
             <h1>🗑️ 回收站管理</h1>
         </div>
@@ -12867,7 +13927,7 @@ class UnifiedHandler(BaseHTTPRequestHandler):
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta http-equiv="Permissions-Policy" content="unload=*, geolocation=*, microphone=*, camera=*">
     <link rel="icon" href="/favicon.ico">
-    <title>AI接入指南 - 文件管理系统</title>
+    <title>AI接入指南 - MarkDown 文档管理平台</title>
     <style>
         * { margin: 0; padding: 0; box-sizing: border-box; }
         body {
@@ -13273,7 +14333,7 @@ class UnifiedHandler(BaseHTTPRequestHandler):
         
         <div class="section">
             <h2>📖 概述</h2>
-            <p>本文档提供了文件管理系统的API接口说明，支持通过API-Key认证方式推送和获取Markdown文件。</p>
+            <p>本文档提供了 MarkDown 文档管理平台的 API 接口说明，支持通过 API-Key 认证方式推送和获取 Markdown 文件。</p>
             <p>系统使用简单的API-Key认证方式（类似Git token），只需要一个API-Key即可完成所有操作。</p>
             <div class="note">
                 <p><strong>重要提示：</strong>所有文件操作都在您的用户目录（<code>''' + username + '''</code>）中进行，每个用户都有独立的目录空间。</p>
@@ -13941,7 +15001,7 @@ POST ${pushUrl}
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta http-equiv="Permissions-Policy" content="unload=*, geolocation=*, microphone=*, camera=*">
     <link rel="icon" href="/favicon.ico">
-    <title>回收站管理 - 文件管理系统</title>
+    <title>回收站管理 - MarkDown 文档管理平台</title>
     <style>
         * { margin: 0; padding: 0; box-sizing: border-box; }
         body {
@@ -14111,7 +15171,7 @@ POST ${pushUrl}
                 <svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
                     <path d="M10 12L6 8l4-4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
                 </svg>
-                返回文件管理
+                返回文档管理
             </a>
             <h1>🗑️ 回收站管理</h1>
         </div>
