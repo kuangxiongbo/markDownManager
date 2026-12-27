@@ -1,0 +1,36 @@
+version: '3.8'
+
+services:
+  markdown-manager:
+    image: 192.168.210.90:6000/markdown-manager:latest
+    container_name: markdown-manager
+    ports:
+      - "8002:8000"  # 宿主机端口:容器端口（应用监听 8000）
+    volumes:
+      # 使用绝对路径，请根据实际 1Panel 项目路径修改
+      # 1Panel 项目路径通常在：/opt/1panel/docker/compose/项目名称/
+      # 重要：确保这些目录和文件在宿主机上存在！
+      - /markdownMange/docs:/app/docs
+      # 注意：users.json 必须是文件，不能是目录！
+      - /markdownMange/users.json:/app/users.json
+      - /markdownMange/admin123:/app/admin123
+    environment:
+      - PYTHONUNBUFFERED=1
+      - PYTHONIOENCODING=utf-8
+      - TZ=Asia/Shanghai
+    restart: unless-stopped
+    # 如果遇到 OCI runtime create failed 错误，取消下面的注释
+    security_opt:
+      - seccomp:unconfined
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+

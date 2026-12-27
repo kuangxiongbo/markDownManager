@@ -1,0 +1,32 @@
+version: '3.8'
+
+services:
+  markdown-manager:
+    # 本地优先使用源码构建的镜像（包含最新修复）
+    build: .
+    image: markdown-manager:local
+    container_name: markdown-manager-local
+    ports:
+      - "8002:8000"  # 本地使用 8002 端口（与远程部署保持一致）
+    volumes:
+      # 使用相对路径，映射到当前目录
+      - ./docs:/app/docs
+      - ./users.json:/app/users.json
+      - ./admin123:/app/admin123
+    environment:
+      - PYTHONUNBUFFERED=1
+      - PYTHONIOENCODING=utf-8
+      - TZ=Asia/Shanghai
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+

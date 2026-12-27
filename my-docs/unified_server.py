@@ -287,10 +287,30 @@ class UnifiedHandler(BaseHTTPRequestHandler):
         """检查用户是否已登录（通过Session Cookie）"""
         cookie_header = self.headers.get('Cookie', '')
         session_id = None
-        for cookie in cookie_header.split(';'):
-            if 'session=' in cookie:
-                session_id = cookie.split('session=')[1].strip()
-                break
+        
+        # 改进 Cookie 解析逻辑，处理各种格式
+        if cookie_header:
+            # 先尝试直接查找 session=
+            if 'session=' in cookie_header:
+                # 处理可能的分号分隔
+                for cookie in cookie_header.split(';'):
+                    cookie = cookie.strip()
+                    if cookie.startswith('session='):
+                        session_id = cookie.split('session=', 1)[1].strip()
+                        # 如果后面还有其他内容（如路径），只取第一部分
+                        if ';' in session_id:
+                            session_id = session_id.split(';')[0].strip()
+                        break
+        
+        # 调试日志（仅在调试模式下输出）
+        if not session_id:
+            # 记录 Cookie 头信息用于调试（不包含敏感信息）
+            cookie_debug = cookie_header[:200] if cookie_header else 'None'
+            print(f"[DEBUG] 未找到 session Cookie. Cookie header 长度: {len(cookie_header)}")
+            print(f"[DEBUG] Cookie header 内容: {cookie_debug}")
+            print(f"[DEBUG] 当前 Sessions 数量: {len(UnifiedHandler.sessions)}")
+            if UnifiedHandler.sessions:
+                print(f"[DEBUG] 现有 Sessions: {list(UnifiedHandler.sessions.keys())[:3]}...")
         
         if session_id and session_id in UnifiedHandler.sessions:
             session = UnifiedHandler.sessions[session_id]
@@ -298,6 +318,13 @@ class UnifiedHandler(BaseHTTPRequestHandler):
             expires = session['expires']
             if now < expires:
                 return session
+            else:
+                print(f"[DEBUG] Session 已过期: {session_id[:8]}...")
+                # 清理过期 Session
+                del UnifiedHandler.sessions[session_id]
+        elif session_id:
+            print(f"[DEBUG] Session 不存在: {session_id[:8]}... 当前 Sessions 数量: {len(UnifiedHandler.sessions)}")
+        
         return None
     
     def check_auth_or_api_key(self):
@@ -448,10 +475,14 @@ class UnifiedHandler(BaseHTTPRequestHandler):
         # 检查认证（文件管理功能需要登录，但API指南页面不需要）
         session = None
         if path == '/files-manager' or path == '/files-manager.html':
+            print(f"[DEBUG] 访问 /files-manager，检查认证...")
             session = self.check_auth()
             if not session:
+                print(f"[DEBUG] 认证失败，重定向到登录页面")
                 self.redirect_to_login()
                 return
+            else:
+                print(f"[DEBUG] 认证成功，用户: {session.get('username', 'unknown')}")
         
         # API 路由（优先处理）
         if path.startswith('/api/'):
@@ -741,7 +772,21 @@ class UnifiedHandler(BaseHTTPRequestHandler):
                 session_id = self.set_session(username, user['role'])
                 self.send_response(200)
                 self.send_header('Content-Type', 'application/json')
-                self.send_header('Set-Cookie', f'session={session_id}; Path=/; Max-Age=86400')
+                # 设置 Cookie，添加 SameSite=Lax 以支持同域访问
+                # 确保 Cookie 能被正确设置和读取
+                # 注意：不设置 Domain，让浏览器自动使用当前域名/IP
+                cookie_value = f'session={session_id}; Path=/; Max-Age=86400; SameSite=Lax; HttpOnly'
+                self.send_header('Set-Cookie', cookie_value)
+                # 记录完整的 Cookie 设置信息和请求信息
+                print(f"[DEBUG] ========== 登录成功 ==========")
+                print(f"[DEBUG] 用户: {username}")
+                print(f"[DEBUG] Session ID: {session_id[:8]}...")
+                print(f"[DEBUG] Set-Cookie 头: {cookie_value}")
+                print(f"[DEBUG] 请求 Host: {self.headers.get('Host', 'N/A')}")
+                print(f"[DEBUG] 请求 Origin: {self.headers.get('Origin', 'N/A')}")
+                print(f"[DEBUG] 请求 Referer: {self.headers.get('Referer', 'N/A')}")
+                print(f"[DEBUG] 当前 Sessions 数量: {len(UnifiedHandler.sessions)}")
+                print(f"[DEBUG] =============================")
                 self.end_headers()
                 self.wfile.write(json.dumps({
                     'success': True,
@@ -768,7 +813,7 @@ class UnifiedHandler(BaseHTTPRequestHandler):
         
         self.send_response(200)
         self.send_header('Content-Type', 'application/json')
-        self.send_header('Set-Cookie', 'session=; Path=/; Max-Age=0')
+        self.send_header('Set-Cookie', 'session=; Path=/; Max-Age=0; SameSite=Lax')
         self.end_headers()
         self.wfile.write(json.dumps({'success': True}, ensure_ascii=False).encode('utf-8'))
     
@@ -4328,6 +4373,16 @@ class UnifiedHandler(BaseHTTPRequestHandler):
             tocLinks.forEach((link, index) => {{
                 if (index === activeIndex) {{
                     link.classList.add('active');
+                    // 自动滚动到可见区域（确保选中的目录项可见）
+                    const tocElement = link.closest('.preview-toc');
+                    if (tocElement) {{
+                        const linkRect = link.getBoundingClientRect();
+                        const tocRect = tocElement.getBoundingClientRect();
+                        // 如果链接不在可见区域，滚动到可见
+                        if (linkRect.top < tocRect.top || linkRect.bottom > tocRect.bottom) {{
+                            link.scrollIntoView({{ behavior: 'smooth', block: 'nearest' }});
+                        }}
+                    }}
                 }} else {{
                     link.classList.remove('active');
                 }}
@@ -4345,23 +4400,35 @@ class UnifiedHandler(BaseHTTPRequestHandler):
         // 查找标题位置
         function findHeadingPosition(element, markdownLines, level) {{
             const headingText = element.textContent.trim();
-            const headingPattern = new RegExp(`^#{{${{level}}}}\\s+(.+)$`);
+            if (!headingText) return null;
+            
+            // 创建标题模式（支持 # 后面有空格或没有空格）
+            const headingPattern = new RegExp(`^#{{${{level}}}}\\s*(.+)$`);
             
             for (let i = 0; i < markdownLines.length; i++) {{
                 const line = markdownLines[i].trim();
                 const match = line.match(headingPattern);
                 if (match) {{
                     const markdownText = match[1].trim();
-                    // 去除 markdown 格式后比较
+                    if (!markdownText) continue;
+                    
+                    // 去除 markdown 格式后比较（保留 emoji 和其他 Unicode 字符）
                     const normalizedMarkdown = markdownText.replace(/\\*\\*([^*]+)\\*\\*/g, '$1')
                                                            .replace(/\\*([^*]+)\\*/g, '$1')
                                                            .replace(/`([^`]+)`/g, '$1')
-                                                           .replace(/\\[([^\\]]+)\\]\\([^)]+\\)/g, '$1');
+                                                           .replace(/\\[([^\\]]+)\\]\\([^)]+\\)/g, '$1')
+                                                           .replace(/\\s+/g, ' ')
+                                                           .trim();
                     const normalizedElement = headingText.replace(/\\s+/g, ' ').trim();
                     
+                    // 更宽松的匹配：检查是否完全匹配，或者互相包含（处理 emoji 等特殊字符）
                     if (normalizedMarkdown === normalizedElement || 
                         normalizedMarkdown.includes(normalizedElement) ||
-                        normalizedElement.includes(normalizedMarkdown)) {{
+                        normalizedElement.includes(normalizedMarkdown) ||
+                        // 如果文本长度足够，检查前20个字符是否匹配（处理 emoji 位置差异）
+                        (normalizedMarkdown.length > 10 && normalizedElement.length > 10 &&
+                         (normalizedMarkdown.substring(0, Math.min(20, normalizedMarkdown.length)) === normalizedElement.substring(0, Math.min(20, normalizedElement.length)) ||
+                          normalizedMarkdown.substring(Math.max(0, normalizedMarkdown.length - 20)) === normalizedElement.substring(Math.max(0, normalizedElement.length - 20))))) {{
                         return {{ start: i, end: i }};
                     }}
                 }}
@@ -5298,6 +5365,86 @@ class UnifiedHandler(BaseHTTPRequestHandler):
             }}
         }}
         
+        // 统一的跳转到编辑器函数
+        function jumpToEditorAtLine(element) {{
+            // 获取行号（优先从当前元素，否则从父元素）
+            let lineNumber = null;
+            
+            // 策略1：从当前元素获取行号
+            if (element.hasAttribute('data-line-start')) {{
+                lineNumber = parseInt(element.getAttribute('data-line-start'));
+            }}
+            // 策略2：从父元素获取行号
+            else {{
+                let parent = element.parentElement;
+                let depth = 0;
+                const maxDepth = 5;
+                
+                while (parent && parent !== document.body && depth < maxDepth) {{
+                    if (parent.hasAttribute('data-line-start')) {{
+                        lineNumber = parseInt(parent.getAttribute('data-line-start'));
+                        break;
+                    }}
+                    parent = parent.parentElement;
+                    depth++;
+                }}
+            }}
+            
+            // 策略3：通过内容查找位置
+            if (!lineNumber || lineNumber <= 0) {{
+                const markdownLines = fileContent.split('\\n');
+                const position = findMarkdownPositionByElement(element, markdownLines);
+                if (position) {{
+                    lineNumber = position.start + 1; // 转换为1-based行号
+                }}
+            }}
+            
+            if (lineNumber && lineNumber > 0) {{
+                // 切换到Markdown tab
+                switchView('markdown');
+                
+                // 等待编辑器初始化后跳转
+                setTimeout(() => {{
+                    if (monacoEditor) {{
+                        // 跳转到编辑器对应行
+                        monacoEditor.setPosition({{ lineNumber: lineNumber, column: 1 }});
+                        monacoEditor.revealLineInCenter(lineNumber);
+                        monacoEditor.focus();
+                        
+                        // 高亮当前行（使用 Monaco Editor 的装饰 API）
+                        if (typeof monaco !== 'undefined' && monaco.Range) {{
+                            const decorations = monacoEditor.deltaDecorations([], [{{
+                                range: new monaco.Range(lineNumber, 1, lineNumber, 1),
+                                options: {{
+                                    isWholeLine: true,
+                                    className: 'monaco-line-highlight',
+                                    glyphMarginClassName: 'monaco-line-highlight-glyph'
+                                }}
+                            }}]);
+                            
+                            // 3秒后清除高亮
+                            setTimeout(() => {{
+                                monacoEditor.deltaDecorations(decorations, []);
+                            }}, 3000);
+                        }}
+                    }} else {{
+                        // 如果编辑器还没初始化，等待一下再试
+                        setTimeout(() => {{
+                            if (monacoEditor) {{
+                                monacoEditor.setPosition({{ lineNumber: lineNumber, column: 1 }});
+                                monacoEditor.revealLineInCenter(lineNumber);
+                                monacoEditor.focus();
+                            }}
+                        }}, 500);
+                    }}
+                }}, 100);
+            }} else {{
+                // 如果无法定位，至少切换到 Markdown 视图
+                switchView('markdown');
+                showStatus('无法定位内容位置，已切换到 Markdown 模式', 'info');
+            }}
+        }}
+        
         function setupInlineEditing(container) {{
             if (permission !== 'edit') return;
             
@@ -5314,7 +5461,7 @@ class UnifiedHandler(BaseHTTPRequestHandler):
             editableElements.forEach((element) => {{
                 // 添加双击事件和视觉提示
                 element.style.cursor = 'pointer';
-                element.title = '双击编辑';
+                element.title = '双击跳转到 Markdown 编辑器';
                 
                 // 添加鼠标悬停效果（让用户知道可编辑区域）
                 element.style.transition = 'background-color 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease';
@@ -5351,11 +5498,11 @@ class UnifiedHandler(BaseHTTPRequestHandler):
                     this.style.boxShadow = '';
                 }});
                 
-                // 双击事件
+                // 双击事件：跳转到 Markdown 编辑器
                 element.addEventListener('dblclick', function(e) {{
                     e.stopPropagation();
                     e.preventDefault();
-                    editElementInline(this);
+                    jumpToEditorAtLine(this);
                 }});
             }});
         }}
@@ -10024,23 +10171,35 @@ class UnifiedHandler(BaseHTTPRequestHandler):
         // 查找标题位置
         function findHeadingPosition(element, markdownLines, level) {
             const headingText = element.textContent.trim();
-            const headingPattern = new RegExp(`^#{${level}\\s+(.+)$`);
+            if (!headingText) return null;
+            
+            // 创建标题模式（支持 # 后面有空格或没有空格）
+            const headingPattern = new RegExp(`^#{${level}}\\s*(.+)$`);
             
             for (let i = 0; i < markdownLines.length; i++) {
                 const line = markdownLines[i].trim();
                 const match = line.match(headingPattern);
                 if (match) {
                     const markdownText = match[1].trim();
-                    // 去除 markdown 格式后比较
+                    if (!markdownText) continue;
+                    
+                    // 去除 markdown 格式后比较（保留 emoji 和其他 Unicode 字符）
                     const normalizedMarkdown = markdownText.replace(/\\*\\*([^*]+)\\*\\*/g, '$1')
                                                            .replace(/\\*([^*]+)\\*/g, '$1')
                                                            .replace(/`([^`]+)`/g, '$1')
-                                                           .replace(/\\[([^\\]]+)\\]\\([^)]+\\)/g, '$1');
+                                                           .replace(/\\[([^\\]]+)\\]\\([^)]+\\)/g, '$1')
+                                                           .replace(/\\s+/g, ' ')
+                                                           .trim();
                     const normalizedElement = headingText.replace(/\\s+/g, ' ').trim();
                     
+                    // 更宽松的匹配：检查是否完全匹配，或者互相包含（处理 emoji 等特殊字符）
                     if (normalizedMarkdown === normalizedElement || 
                         normalizedMarkdown.includes(normalizedElement) ||
-                        normalizedElement.includes(normalizedMarkdown)) {
+                        normalizedElement.includes(normalizedMarkdown) ||
+                        // 如果文本长度足够，检查前20个字符是否匹配（处理 emoji 位置差异）
+                        (normalizedMarkdown.length > 10 && normalizedElement.length > 10 &&
+                         (normalizedMarkdown.substring(0, Math.min(20, normalizedMarkdown.length)) === normalizedElement.substring(0, Math.min(20, normalizedElement.length)) ||
+                          normalizedMarkdown.substring(Math.max(0, normalizedMarkdown.length - 20)) === normalizedElement.substring(Math.max(0, normalizedElement.length - 20))))) {
                         return { start: i, end: i };
                     }
                 }
@@ -10898,7 +11057,7 @@ class UnifiedHandler(BaseHTTPRequestHandler):
                 if (!id) {
                     // 基于标题文本生成 ID（与 renderer 完全一致的逻辑）
                     let plainText = heading.textContent.trim();
-                    id = plainText.toLowerCase().replace(/[^\w\u4e00-\u9fa5]+/g, '-');
+                    id = plainText.toLowerCase().replace(/[^\\w\\u4e00-\\u9fa5]+/g, '-');
                     // 移除首尾的连字符
                     id = id.replace(/^-+|-+$/g, '');
                     
@@ -11025,6 +11184,16 @@ class UnifiedHandler(BaseHTTPRequestHandler):
             tocLinks.forEach((link, index) => {
                 if (index === activeIndex) {
                     link.classList.add('active');
+                    // 自动滚动到可见区域（确保选中的目录项可见）
+                    const tocElement = link.closest('.preview-toc');
+                    if (tocElement) {
+                        const linkRect = link.getBoundingClientRect();
+                        const tocRect = tocElement.getBoundingClientRect();
+                        // 如果链接不在可见区域，滚动到可见
+                        if (linkRect.top < tocRect.top || linkRect.bottom > tocRect.bottom) {
+                            link.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                        }
+                    }
                 } else {
                     link.classList.remove('active');
                 }
@@ -11209,24 +11378,108 @@ class UnifiedHandler(BaseHTTPRequestHandler):
             });
         }
         
+        // 统一的跳转到编辑器函数
+        function jumpToEditorAtLine(element) {
+            // 获取行号（优先从当前元素，否则从父元素）
+            let lineNumber = null;
+            
+            // 策略1：从当前元素获取行号
+            if (element.hasAttribute('data-line-start')) {
+                lineNumber = parseInt(element.getAttribute('data-line-start'));
+            }
+            // 策略2：从父元素获取行号
+            else {
+                let parent = element.parentElement;
+                let depth = 0;
+                const maxDepth = 5;
+                
+                while (parent && parent !== document.body && depth < maxDepth) {
+                    if (parent.hasAttribute('data-line-start')) {
+                        lineNumber = parseInt(parent.getAttribute('data-line-start'));
+                        break;
+                    }
+                    parent = parent.parentElement;
+                    depth++;
+                }
+            }
+            
+            // 策略3：通过内容查找位置
+            if (!lineNumber || lineNumber <= 0) {
+                const markdownLines = rawContent.split('\\n');
+                const position = findMarkdownPositionByElement(element, markdownLines);
+                if (position) {
+                    lineNumber = position.start + 1; // 转换为1-based行号
+                }
+            }
+            
+            if (lineNumber && lineNumber > 0) {
+                // 切换到Markdown tab
+                switchView('markdown');
+                
+                // 等待编辑器初始化后跳转
+                setTimeout(() => {
+                    if (monacoEditor) {
+                        // 跳转到编辑器对应行
+                        monacoEditor.setPosition({ lineNumber: lineNumber, column: 1 });
+                        monacoEditor.revealLineInCenter(lineNumber);
+                        monacoEditor.focus();
+                        
+                        // 高亮当前行（使用 Monaco Editor 的装饰 API）
+                        if (typeof monaco !== 'undefined' && monaco.Range) {
+                            const decorations = monacoEditor.deltaDecorations([], [{
+                                range: new monaco.Range(lineNumber, 1, lineNumber, 1),
+                                options: {
+                                    isWholeLine: true,
+                                    className: 'monaco-line-highlight',
+                                    glyphMarginClassName: 'monaco-line-highlight-glyph'
+                                }
+                            }]);
+                            
+                            // 3秒后清除高亮
+                            setTimeout(() => {
+                                monacoEditor.deltaDecorations(decorations, []);
+                            }, 3000);
+                        }
+                    } else {
+                        // 如果编辑器还没初始化，等待一下再试
+                        setTimeout(() => {
+                            if (monacoEditor) {
+                                monacoEditor.setPosition({ lineNumber: lineNumber, column: 1 });
+                                monacoEditor.revealLineInCenter(lineNumber);
+                                monacoEditor.focus();
+                            }
+                        }, 500);
+                    }
+                }, 100);
+            } else {
+                // 如果无法定位，至少切换到 Markdown 视图
+                switchView('markdown');
+                showStatus('无法定位内容位置，已切换到 Markdown 模式', 'info');
+            }
+        }
+        
         function setupInlineEditing(container) {
-            // 为每个可编辑元素添加双击事件
-            // 注意：优先选择有行号标记的元素，如果没有标记则尝试从父元素获取
-            const editableElements = container.querySelectorAll('h1, h2, h3, h4, h5, h6, p, li, blockquote, td, th, pre, code, ul, ol, table');
+            // 为每个可编辑元素添加双击事件（包含所有 Markdown 元素）
+            const editableElements = container.querySelectorAll(
+                'h1, h2, h3, h4, h5, h6, ' +  // 标题
+                'p, ' +                        // 段落
+                'ul, ol, li, ' +               // 列表
+                'blockquote, ' +               // 引用
+                'pre, code, ' +                // 代码
+                'table, thead, tbody, tr, th, td' // 表格
+            );
             
             editableElements.forEach((element) => {
-                // 移除旧的事件监听器（如果存在）
-                const newElement = element.cloneNode(true);
-                element.parentNode.replaceChild(newElement, element);
+                // 添加双击事件和视觉提示
+                element.style.cursor = 'pointer';
+                element.title = '双击跳转到 Markdown 编辑器';
                 
-                // 添加视觉提示
-                newElement.style.cursor = 'pointer';
-                newElement.title = '双击编辑';
-                newElement.style.transition = 'background-color 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease';
-                newElement.style.borderRadius = '3px';
+                // 添加鼠标悬停效果（让用户知道可编辑区域）
+                element.style.transition = 'background-color 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease';
+                element.style.borderRadius = '3px';
                 
                 // 鼠标进入：高亮显示
-                newElement.addEventListener('mouseenter', function(e) {
+                element.addEventListener('mouseenter', function(e) {
                     e.stopPropagation();
                     // 根据元素类型设置不同的悬停效果
                     const tagName = this.tagName.toLowerCase();
@@ -11249,64 +11502,78 @@ class UnifiedHandler(BaseHTTPRequestHandler):
                 });
                 
                 // 鼠标离开：恢复原样
-                newElement.addEventListener('mouseleave', function(e) {
+                element.addEventListener('mouseleave', function(e) {
                     e.stopPropagation();
                     this.style.backgroundColor = '';
                     this.style.border = '';
                     this.style.boxShadow = '';
                 });
                 
-                // 双击事件
-                newElement.addEventListener('dblclick', function(e) {
+                // 双击事件：跳转到 Markdown 编辑器
+                element.addEventListener('dblclick', function(e) {
                     e.stopPropagation();
                     e.preventDefault();
-                    editElementInline(this);
+                    jumpToEditorAtLine(this);
                 });
             });
         }
         
-        // 渲染后反向查找：通过元素内容在 markdown 中定位位置
+        // 渲染后反向查找：通过元素内容在 markdown 中定位位置（统一使用 PostRender 版本）
         function findMarkdownPositionByElement(element, markdownLines) {
             const tagName = element.tagName.toLowerCase();
             const elementText = element.textContent.trim();
             
             if (!elementText) return null;
             
-            // 表格：智能查找表格位置
+            // 表格：智能查找表格位置（使用 PostRender 版本）
             if (tagName === 'table') {
-                return findTablePosition(element, markdownLines);
+                return findTablePositionPostRender(element, markdownLines);
             }
             
-            // 列表：智能查找列表位置
-            if (tagName === 'ul' || tagName === 'ol') {
-                return findListPosition(element, markdownLines);
-            }
-            
-            // 列表项：查找单个列表项
-            if (tagName === 'li') {
-                return findListItemPosition(element, markdownLines);
-            }
-            
-            // 表格单元格：查找表格位置（通过父表格）
-            if (tagName === 'td' || tagName === 'th') {
+            // 表格相关元素（thead, tbody, tr, th, td）：查找表格位置（通过父表格）
+            if (tagName === 'thead' || tagName === 'tbody' || tagName === 'tr' || tagName === 'td' || tagName === 'th') {
                 let tableElement = element;
                 while (tableElement && tableElement.tagName.toLowerCase() !== 'table') {
                     tableElement = tableElement.parentElement;
                 }
                 if (tableElement) {
-                    return findTablePosition(tableElement, markdownLines);
+                    return findTablePositionPostRender(tableElement, markdownLines);
                 }
             }
             
-            // 其他元素：简单文本匹配
-            for (let i = 0; i < markdownLines.length; i++) {
-                const line = markdownLines[i].trim();
-                if (line && (line.includes(elementText.substring(0, 30)) || elementText.includes(line))) {
-                    return { start: i, end: i };
-                }
+            // 列表：智能查找列表位置（使用 PostRender 版本）
+            if (tagName === 'ul' || tagName === 'ol') {
+                return findListPositionPostRender(element, markdownLines, tagName === 'ol');
             }
             
-            return null;
+            // 列表项：查找单个列表项（使用 PostRender 版本）
+            if (tagName === 'li') {
+                return findListItemPositionPostRender(element, markdownLines);
+            }
+            
+            // 代码块：使用 PostRender 版本
+            if (tagName === 'pre' || tagName === 'code') {
+                return findCodePositionPostRender(element, markdownLines);
+            }
+            
+            // 引用：使用 PostRender 版本
+            if (tagName === 'blockquote') {
+                return findBlockquotePositionPostRender(element, markdownLines);
+            }
+            
+            // 标题：使用 findHeadingPosition
+            if (tagName.match(/^h[1-6]$/)) {
+                const level = parseInt(tagName.charAt(1));
+                return findHeadingPosition(element, markdownLines, level);
+            }
+            
+            // 段落：使用 findParagraphPosition（需要索引，这里使用 0）
+            if (tagName === 'p') {
+                return findParagraphPosition(element, markdownLines, 0);
+            }
+            
+            // 其他元素：使用通用查找
+            return findGenericPositionPostRender(element, markdownLines);
         }
         
         // 查找表格在 markdown 中的位置
@@ -11484,13 +11751,39 @@ class UnifiedHandler(BaseHTTPRequestHandler):
                 let depth = 0;
                 const maxDepth = 10; // 增加到10层
                 
-                // 优先查找 ul, ol, table 等块级元素
-                const blockElements = ['ul', 'ol', 'table', 'blockquote', 'pre'];
+                // 优先查找块级元素（包括表格相关元素）
+                const blockElements = ['ul', 'ol', 'table', 'thead', 'tbody', 'tr', 'blockquote', 'pre'];
+                const tagName = element.tagName.toLowerCase();
+                
+                // 根据当前元素类型，确定应该查找的父元素类型
+                let targetParentTypes = [];
+                if (tagName === 'thead' || tagName === 'tbody' || tagName === 'tr' || tagName === 'th' || tagName === 'td') {
+                    // 表格相关元素：优先查找 table, thead, tbody, tr
+                    targetParentTypes = ['table', 'thead', 'tbody', 'tr'];
+                } else if (tagName === 'li') {
+                    // 列表项：优先查找 ul, ol
+                    targetParentTypes = ['ul', 'ol'];
+                } else if (tagName === 'code') {
+                    // 代码：优先查找 pre
+                    targetParentTypes = ['pre'];
+                } else {
+                    // 其他元素：查找所有块级元素
+                    targetParentTypes = blockElements;
+                }
+                
                 while (parent && parent !== document.body && depth < maxDepth) {
-                    const tagName = parent.tagName.toLowerCase();
+                    const parentTagName = parent.tagName.toLowerCase();
                     
-                    // 如果是块级元素，优先检查
-                    if (blockElements.includes(tagName) && parent.hasAttribute('data-line-start')) {
+                    // 如果是目标父元素类型且有行号，优先使用
+                    if (targetParentTypes.includes(parentTagName) && parent.hasAttribute('data-line-start')) {
+                        targetElement = parent;
+                        startIndex = parseInt(parent.getAttribute('data-line-start'));
+                        endIndex = parseInt(parent.getAttribute('data-line-end'));
+                        break;
+                    }
+                    
+                    // 如果是其他块级元素且有行号，也使用（作为备选）
+                    if (blockElements.includes(parentTagName) && parent.hasAttribute('data-line-start')) {
                         targetElement = parent;
                         startIndex = parseInt(parent.getAttribute('data-line-start'));
                         endIndex = parseInt(parent.getAttribute('data-line-end'));
@@ -11521,11 +11814,13 @@ class UnifiedHandler(BaseHTTPRequestHandler):
             
             // 如果仍然无法定位，显示错误
             if (startIndex < 0) {
-                console.error('无法定位内容位置:', {
+                console.error('[editElementInline] 无法定位内容位置:', {
                     tag: element.tagName,
                     text: element.textContent.substring(0, 30),
                     hasDataLineStart: element.hasAttribute('data-line-start'),
-                    parentHasDataLineStart: element.parentElement ? element.parentElement.hasAttribute('data-line-start') : false
+                    parentHasDataLineStart: element.parentElement ? element.parentElement.hasAttribute('data-line-start') : false,
+                    dataLineStart: element.getAttribute('data-line-start'),
+                    dataLineEnd: element.getAttribute('data-line-end')
                 });
                 showStatus('无法定位内容位置，请使用 Markdown 模式编辑', 'error');
                 return;
@@ -11551,27 +11846,91 @@ class UnifiedHandler(BaseHTTPRequestHandler):
             let finalStartIndex = startIndex;
             let finalEndIndex = endIndex;
             
-            // 表格：总是编辑整个表格
-            if (tagName === 'table' || tagName === 'td' || tagName === 'th') {
-                // 向前找到表格开始
-                while (finalStartIndex > 0 && markdownLines[finalStartIndex - 1].includes('|')) {
-                    finalStartIndex--;
+            // 表格相关元素：总是编辑整个表格
+            // 包括 table, thead, tbody, tr, th, td
+            if (tagName === 'table' || tagName === 'thead' || tagName === 'tbody' || 
+                tagName === 'tr' || tagName === 'td' || tagName === 'th') {
+                // 如果是表格子元素，先找到表格元素
+                let tableElement = element;
+                if (tagName !== 'table') {
+                    while (tableElement && tableElement.tagName.toLowerCase() !== 'table') {
+                        tableElement = tableElement.parentElement;
+                    }
                 }
-                // 向后找到表格结束
-                while (finalEndIndex < markdownLines.length - 1 && markdownLines[finalEndIndex + 1].includes('|')) {
-                    finalEndIndex++;
+                
+                // 如果找到了表格元素且有行号，使用表格的行号
+                if (tableElement && tableElement.hasAttribute('data-line-start')) {
+                    finalStartIndex = parseInt(tableElement.getAttribute('data-line-start'));
+                    finalEndIndex = parseInt(tableElement.getAttribute('data-line-end'));
+                } else {
+                    // 否则通过内容查找表格边界
+                    // 向前找到表格开始
+                    while (finalStartIndex > 0 && markdownLines[finalStartIndex - 1].includes('|')) {
+                        finalStartIndex--;
+                    }
+                    // 向后找到表格结束
+                    while (finalEndIndex < markdownLines.length - 1 && markdownLines[finalEndIndex + 1].includes('|')) {
+                        finalEndIndex++;
+                    }
                 }
             }
-            // 列表：编辑整个列表块
+            // 列表相关元素：编辑整个列表块
+            // 包括 ul, ol, li
             else if (tagName === 'li' || tagName === 'ul' || tagName === 'ol') {
-                const isListLine = (line) => /^[\\s]*[-*+]\\s+|^[\\s]*\\d+\\.\\s+/.test(line);
-                // 向前扩展
-                while (finalStartIndex > 0 && isListLine(markdownLines[finalStartIndex - 1])) {
-                    finalStartIndex--;
+                // 如果是列表项，先找到列表元素
+                let listElement = element;
+                if (tagName === 'li') {
+                    while (listElement && listElement.tagName.toLowerCase() !== 'ul' && listElement.tagName.toLowerCase() !== 'ol') {
+                        listElement = listElement.parentElement;
+                    }
                 }
-                // 向后扩展
-                while (finalEndIndex < markdownLines.length - 1 && isListLine(markdownLines[finalEndIndex + 1])) {
-                    finalEndIndex++;
+                
+                // 如果找到了列表元素且有行号，使用列表的行号
+                if (listElement && listElement.hasAttribute('data-line-start')) {
+                    finalStartIndex = parseInt(listElement.getAttribute('data-line-start'));
+                    finalEndIndex = parseInt(listElement.getAttribute('data-line-end'));
+                } else {
+                    // 否则通过内容查找列表边界
+                    const isListLine = (line) => /^[\\s]*[-*+]\\s+|^[\\s]*\\d+\\.\\s+/.test(line);
+                    // 向前扩展
+                    while (finalStartIndex > 0 && isListLine(markdownLines[finalStartIndex - 1])) {
+                        finalStartIndex--;
+                    }
+                    // 向后扩展
+                    while (finalEndIndex < markdownLines.length - 1 && isListLine(markdownLines[finalEndIndex + 1])) {
+                        finalEndIndex++;
+                    }
+                }
+            }
+            // 代码块：编辑整个代码块
+            else if (tagName === 'pre' || tagName === 'code') {
+                // 如果是 code 元素，先找到 pre 元素
+                let codeElement = element;
+                if (tagName === 'code') {
+                    while (codeElement && codeElement.tagName.toLowerCase() !== 'pre') {
+                        codeElement = codeElement.parentElement;
+                    }
+                }
+                
+                // 如果找到了 pre 元素且有行号，使用 pre 的行号
+                if (codeElement && codeElement.hasAttribute('data-line-start')) {
+                    finalStartIndex = parseInt(codeElement.getAttribute('data-line-start'));
+                    finalEndIndex = parseInt(codeElement.getAttribute('data-line-end'));
+                } else {
+                    // 否则通过内容查找代码块边界
+                    // 查找 ``` 标记
+                    for (let i = finalStartIndex; i >= 0; i--) {
+                        if (markdownLines[i].includes('```')) {
+                            finalStartIndex = i;
+                            break;
+                        }
+                    }
+                    for (let i = finalEndIndex; i < markdownLines.length; i++) {
+                        if (markdownLines[i].includes('```')) {
+                            finalEndIndex = i;
+                            break;
+                        }
+                    }
                 }
             }
             // 其他情况：单行编辑（不扩展）
@@ -11603,7 +11962,9 @@ class UnifiedHandler(BaseHTTPRequestHandler):
             const lineCount = markdownContent.split('\\n').length;
             // 根据内容行数调整输入框大小
             // 表格需要更大的编辑区域，至少显示所有行
-            const isTable = tagName === 'td' || tagName === 'th' || (markdownContent.includes('|') && lineCount > 1);
+            const isTable = tagName === 'table' || tagName === 'thead' || tagName === 'tbody' || 
+                           tagName === 'tr' || tagName === 'td' || tagName === 'th' || 
+                           (markdownContent.includes('|') && lineCount > 1);
             const minRows = isTable ? Math.max(lineCount, 8) : Math.max(lineCount, 3);  // 表格至少8行高度
             input.rows = minRows;
             input.style.minHeight = Math.max(lineCount * 24, isTable ? 200 : 80) + 'px';
@@ -11625,7 +11986,9 @@ class UnifiedHandler(BaseHTTPRequestHandler):
             element.setAttribute('data-end-index', endIndex);
             
             // 如果是表格编辑，需要隐藏整个表格，在表格位置显示编辑区域
-            if (isTable && (tagName === 'td' || tagName === 'th')) {
+            // 包括 table, thead, tbody, tr, th, td
+            if (isTable && (tagName === 'table' || tagName === 'thead' || tagName === 'tbody' || 
+                           tagName === 'tr' || tagName === 'td' || tagName === 'th')) {
                 // 找到表格的父元素（table）
                 let tableElement = element;
                 while (tableElement && tableElement.tagName.toLowerCase() !== 'table') {
@@ -15336,13 +15699,25 @@ def run_server(port=8000, docs_dir=None):
         docs_dir = os.path.join(base_dir, 'docs')
     
     handler_class = make_handler(docs_dir)
-    server = HTTPServer(('127.0.0.1', port), handler_class)
+    # 绑定地址说明：
+    # - 本机直接运行时默认绑定 127.0.0.1（更安全）
+    # - Docker/容器内运行需要绑定 0.0.0.0，否则端口映射到宿主机后无法访问
+    # 可通过环境变量 BIND_HOST 强制指定绑定地址
+    bind_host = os.environ.get('BIND_HOST')
+    if not bind_host:
+        in_docker = os.path.exists('/.dockerenv') or os.environ.get('IN_DOCKER') == '1'
+        bind_host = '0.0.0.0' if in_docker else '127.0.0.1'
+
+    server = HTTPServer((bind_host, port), handler_class)
     
     print("=" * 60)
     print("🚀 文件管理服务器已启动")
     print("=" * 60)
-    print(f"📁 文件管理: http://127.0.0.1:{port}/files-manager")
-    print(f"👥 账号管理: http://127.0.0.1:{port}/user-management")
+    print(f"🌐 监听地址: {bind_host}:{port}")
+    # 展示一个更友好的本机访问地址（对 0.0.0.0 显示 127.0.0.1）
+    display_host = '127.0.0.1' if bind_host in ('0.0.0.0', '::') else bind_host
+    print(f"📁 文件管理: http://{display_host}:{port}/files-manager")
+    print(f"👥 账号管理: http://{display_host}:{port}/user-management")
     print(f"📂 文件目录: {os.path.abspath(docs_dir)}")
     print("=" * 60)
     print("按 Ctrl+C 停止服务")

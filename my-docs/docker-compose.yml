@@ -1,0 +1,29 @@
+version: '3.8'
+
+services:
+  markdown-manager:
+    image: 192.168.210.90:6000/markdown-manager:latest
+    container_name: markdown-manager
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./docs:/app/docs
+      - ./users.json:/app/users.json
+      - ./admin123:/app/admin123
+    environment:
+      - PYTHONUNBUFFERED=1
+      - PYTHONIOENCODING=utf-8
+      - TZ=Asia/Shanghai
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
